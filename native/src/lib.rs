@@ -102,6 +102,13 @@ pub unsafe extern "C" fn steel_generate_chunk(
     guarded(|| unsafe { (&*handle).generate(cx, cz) })
 }
 
+/// # Safety
+/// The context must stay alive until the stronghold lookup returns.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn steel_strongholds(handle: *const Arc<Context>) -> Buffer {
+    guarded(|| unsafe { (&*handle).strongholds() })
+}
+
 /// Releases one context handle after its final generation call.
 ///
 /// # Safety

@@ -9,8 +9,11 @@ package generator
 import "C"
 
 import (
+	"encoding/binary"
 	"errors"
 	"unsafe"
+
+	"github.com/df-mc/dragonfly/server/block/cube"
 )
 
 // nativeContext owns a Rust handle. Generator's lock guards its lifetime.
@@ -44,3 +47,28 @@ func (n *nativeContext) generate(x, z int32) ([]byte, error) {
 
 // close releases this handle after all its generation calls have finished.
 func (n *nativeContext) close() { C.steel_context_free(n.handle) }
+
+func (g *Generator) Strongholds() ([]cube.Pos, error) {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	if g.native == nil {
+		return nil, errors.New("Steel generator is closed")
+	}
+	result := C.steel_strongholds(g.native.handle)
+	defer C.steel_buffer_free(result)
+	raw := unsafe.Slice((*byte)(unsafe.Pointer(result.data)), int(result.len))
+	if result.failed != 0 {
+		return nil, errors.New(string(raw))
+	}
+	if len(raw)%12 != 0 {
+		return nil, errors.New("invalid stronghold coordinates")
+	}
+	starts := make([]cube.Pos, len(raw)/12)
+	for i := range starts {
+		for axis := range starts[i] {
+			starts[i][axis] = int(int32(binary.LittleEndian.Uint32(raw)))
+			raw = raw[4:]
+		}
+	}
+	return starts, nil
+}

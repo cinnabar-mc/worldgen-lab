@@ -3,6 +3,8 @@ package generator
 import (
 	"slices"
 	"testing"
+
+	"github.com/df-mc/dragonfly/server/block/cube"
 )
 
 func TestStrongholdStarts(t *testing.T) {
@@ -15,10 +17,9 @@ func TestStrongholdStarts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(starts) == 0 {
-		t.Fatal("no strongholds found")
+	if len(starts) != 128 || starts[0] != (cube.Pos{1716, 7, 772}) {
+		t.Fatalf("unexpected strongholds: %d starts, first %v", len(starts), starts[:min(len(starts), 1)])
 	}
-	t.Logf("%d starts, first %v", len(starts), starts[0])
 	again, err := g.Strongholds()
 	if err != nil || !slices.Equal(starts, again) {
 		t.Fatalf("inconsistent strongholds: %v", err)

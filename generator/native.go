@@ -11,6 +11,8 @@ import "C"
 import (
 	"errors"
 	"unsafe"
+
+	"github.com/df-mc/dragonfly/server/block/cube"
 )
 
 // nativeContext owns a Rust handle. Generator's lock guards its lifetime.
@@ -44,3 +46,22 @@ func (n *nativeContext) generate(x, z int32) ([]byte, error) {
 
 // close releases this handle after all its generation calls have finished.
 func (n *nativeContext) close() { C.steel_context_free(n.handle) }
+
+func (g *Generator) Strongholds() ([]cube.Pos, error) {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	if g.native == nil {
+		return nil, errors.New("Steel generator is closed")
+	}
+	result := C.steel_strongholds(g.native.handle)
+	defer C.steel_buffer_free(result)
+	if result.failed != 0 {
+		return nil, errors.New(string(unsafe.Slice((*byte)(unsafe.Pointer(result.data)), int(result.len))))
+	}
+	coords := unsafe.Slice((*[3]int32)(unsafe.Pointer(result.data)), int(result.len)/12)
+	starts := make([]cube.Pos, len(coords))
+	for i, c := range coords {
+		starts[i] = cube.Pos{int(c[0]), int(c[1]), int(c[2])}
+	}
+	return starts, nil
+}

@@ -7,14 +7,16 @@ use std::sync::{Arc, LazyLock, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::Duration;
 use steel_core::bootstrap::init_globals;
+use steel_core::chunk::Chunk;
+use steel_core::chunk::section::{ChunkSection, Sections};
 use steel_core::entity::damage::DamageHistory;
 use steel_core::level_data::{GameTimeSource, WorldGenerationSettings};
 use steel_core::world::{World, WorldConfig, WorldStorageConfig};
-use steel_core::worldgen::ChunkGeneratorType;
 use steel_core::worldgen::generator::context::OverworldGenerator;
+use steel_core::worldgen::{ChunkGenerator, ChunkGeneratorType};
 use steel_registry::vanilla_dimension_types;
-use steel_utils::Identifier;
 use steel_utils::types::{Difficulty, GameType};
+use steel_utils::{BlockPos, Identifier};
 use steel_worldgen::biomes::BiomeSourceKind;
 use tokio::{runtime::Runtime, sync::mpsc as queue};
 
@@ -33,6 +35,8 @@ pub struct Context {
     pub(crate) workers: usize,
     pub(crate) cache_chunks: usize,
     pub(crate) deterministic: bool,
+    generator: Arc<ChunkGeneratorType>,
+    pool: Arc<rayon::ThreadPool>,
     jobs: queue::Sender<Option<Job>>,
     host: Mutex<Option<JoinHandle<()>>>,
 }
@@ -62,7 +66,7 @@ impl Context {
                 );
                 let generator = pool.install(|| create_generator(seed, &pool));
                 let damage_history = Arc::new(DamageHistory::default());
-                if ready.send(()).is_err() {
+                if ready.send((generator.clone(), pool.clone())).is_err() {
                     return;
                 }
                 if deterministic {
@@ -85,14 +89,49 @@ impl Context {
                 }
             })
             .expect("host thread");
-        initialized.recv().expect("Steel host initialization");
+        let (generator, pool) = initialized.recv().expect("Steel host initialization");
         Self {
+            generator,
+            pool,
             workers,
             cache_chunks,
             deterministic,
             jobs,
             host: Mutex::new(Some(host)),
         }
+    }
+
+    pub(crate) fn strongholds(&self) -> Vec<u8> {
+        self.pool.install(|| {
+            let id = Identifier::vanilla_static("stronghold");
+            let plan = self
+                .generator
+                .structure_generator()
+                .and_then(|g| g.locate_plan_for_structures(std::slice::from_ref(&id)))
+                .expect("missing stronghold placement");
+            let mut starts = Vec::new();
+            for candidate in plan.ring_candidates(BlockPos::new(0, 64, 0)) {
+                let sections = (0..24).map(|_| ChunkSection::new_empty()).collect();
+                let chunk = Chunk::new(
+                    Sections::from_owned(sections),
+                    candidate.chunk_pos,
+                    -64,
+                    384,
+                    std::sync::Weak::new(),
+                );
+                self.generator.create_structures(&chunk);
+                if let Some(pos) = chunk
+                    .structure_starts()
+                    .get(&id)
+                    .and_then(|s| s.placement_reference_pos())
+                {
+                    for coord in [pos.x(), pos.y(), pos.z()] {
+                        starts.extend_from_slice(&coord.to_ne_bytes());
+                    }
+                }
+            }
+            starts
+        })
     }
 
     /// Waits on a completion channel; callers never poll or lock the scheduler.

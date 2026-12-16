@@ -113,8 +113,19 @@ func (g *Generator) GenerateChunk(pos world.ChunkPos, c *chunk.Chunk) {
 	}
 }
 
+func (g *Generator) GenerateColumn(pos world.ChunkPos, column *chunk.Column) {
+	if err := g.generateColumn(context.Background(), pos, column); err != nil {
+		panic(fmt.Errorf("generate Steel column %v: %w", pos, err))
+	}
+}
+
 // Generate fills one overworld chunk and returns errors to tools that can handle them.
 func (g *Generator) Generate(ctx context.Context, pos world.ChunkPos, c *chunk.Chunk) error {
+	return g.generateColumn(ctx, pos, &chunk.Column{Chunk: c})
+}
+
+func (g *Generator) generateColumn(ctx context.Context, pos world.ChunkPos, column *chunk.Column) error {
+	c := column.Chunk
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -137,7 +148,7 @@ func (g *Generator) Generate(ctx context.Context, pos world.ChunkPos, c *chunk.C
 	if err = ctx.Err(); err != nil {
 		return err
 	}
-	fallback, err := fillChunk(c, translator, data)
+	fallback, err := fillColumn(pos, column, translator, data)
 	if err != nil {
 		return err
 	}
@@ -213,9 +224,11 @@ func (r *wireReader) u16() uint16 {
 func (r *wireReader) text() string { return string(r.take(int(r.u16()))) }
 
 // fillChunk translates each section palette once, then assigns its block and biome indices.
-func fillChunk(c *chunk.Chunk, t *translator, data []byte) (uint64, error) {
+func fillColumn(pos world.ChunkPos, column *chunk.Column, t *translator, data []byte) (uint64, error) {
+	c := column.Chunk
 	r := wireReader{data: data}
-	if string(r.take(4)) != "SWG1" || int16(r.u16()) != -64 || r.u16() != 24 {
+	format := string(r.take(4))
+	if format != "SWG1" && format != "SWG2" || int16(r.u16()) != -64 || r.u16() != 24 {
 		return 0, errors.New("invalid Steel chunk header")
 	}
 	var fallback uint64
@@ -302,11 +315,35 @@ func fillChunk(c *chunk.Chunk, t *translator, data []byte) (uint64, error) {
 		}
 		c.SetBiomeSection(int16(-64+section*16), cells)
 	}
+	var chests []chunk.BlockEntity
+	if format == "SWG2" {
+		count := int(r.u16())
+		if count > (len(data)-r.offset)/14 {
+			return 0, errors.New("invalid Steel loot-chest count")
+		}
+		for range count {
+			local := r.take(2)
+			y := int16(r.u16())
+			table := r.text()
+			seed := r.take(8)
+			if r.err != nil {
+				return 0, r.err
+			}
+			if local[0] >= 16 || local[1] >= 16 || y < -64 || y > 319 || table == "" {
+				return 0, errors.New("invalid Steel loot chest")
+			}
+			at := cube.Pos{int(pos[0])*16 + int(local[0]), int(y), int(pos[1])*16 + int(local[1])}
+			chests = append(chests, chunk.BlockEntity{Pos: at, Data: map[string]any{
+				"id": "Chest", "LootTable": table, "LootTableSeed": int64(binary.LittleEndian.Uint64(seed)),
+			}})
+		}
+	}
 	if r.err != nil {
 		return 0, r.err
 	}
 	if r.offset != len(data) {
 		return 0, errors.New("trailing Steel chunk bytes")
 	}
+	column.BlockEntities = append(column.BlockEntities, chests...)
 	return fallback, nil
 }

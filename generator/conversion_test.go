@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/df-mc/dragonfly/server/block/cube"
 	"github.com/df-mc/dragonfly/server/world"
 	"github.com/df-mc/dragonfly/server/world/chunk"
 )
@@ -266,4 +267,37 @@ func benchmarkFillChunk(b *testing.B, tr *translator, data []byte) {
 		}
 	}
 	b.ReportMetric(float64(len(chunk.EncodeBiomes(c, chunk.NetworkEncoding))), "biome-B/column")
+}
+
+func fillChunk(c *chunk.Chunk, t *translator, data []byte) (uint64, error) {
+	return fillColumn(world.ChunkPos{}, &chunk.Column{Chunk: c}, t, data)
+}
+
+func TestFillColumnRetainsChestLoot(t *testing.T) {
+	const table = "minecraft:chests/buried_treasure"
+	data, _ := biomeColumnData(conversionSections("uniform"))
+	data[3] = '2'
+	data = binary.LittleEndian.AppendUint16(data, 1)
+	data = append(data, 9, 9)
+	data = binary.LittleEndian.AppendUint16(data, 53)
+	data = binary.LittleEndian.AppendUint16(data, uint16(len(table)))
+	data = append(data, table...)
+	data = binary.LittleEndian.AppendUint64(data, 28723)
+	tr := conversionTranslator(t)
+	column := &chunk.Column{Chunk: testChunk()}
+	pos := world.ChunkPos{-92, -28}
+	if _, err := fillColumn(pos, column, tr, data); err != nil {
+		t.Fatal(err)
+	}
+	if len(column.BlockEntities) != 1 {
+		t.Fatalf("decoded %d chest actors", len(column.BlockEntities))
+	}
+	actor := column.BlockEntities[0]
+	if actor.Pos != (cube.Pos{-1463, 53, -439}) || actor.Data["id"] != "Chest" ||
+		actor.Data["LootTable"] != table || actor.Data["LootTableSeed"] != int64(28723) {
+		t.Errorf("decoded actor = %#v", actor)
+	}
+	if _, err := fillColumn(pos, &chunk.Column{Chunk: testChunk()}, tr, data[:len(data)-1]); err == nil {
+		t.Error("accepted a truncated loot seed")
+	}
 }

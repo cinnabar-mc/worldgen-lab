@@ -53,7 +53,7 @@ fn state_key(id: BlockStateId) -> String {
 /// Exports section palettes, x-fastest block indices and 4×4×4 biome indices.
 pub(crate) fn encode(chunk: &steel_core::chunk::Chunk) -> Vec<u8> {
     let mut out = Vec::with_capacity(210_000);
-    out.extend_from_slice(b"SWG1");
+    out.extend_from_slice(b"SWG2");
     out.extend_from_slice(&(-64_i16).to_le_bytes());
     out.extend_from_slice(&24_u16.to_le_bytes());
     let sections = chunk.sections();
@@ -123,6 +123,37 @@ pub(crate) fn encode(chunk: &steel_core::chunk::Chunk) -> Vec<u8> {
         for index in indices {
             out.extend_from_slice(&index.to_le_bytes());
         }
+    }
+    let mut loot_chests = chunk
+        .get_block_entities()
+        .into_iter()
+        .filter_map(|entity| {
+            if entity.get_block_state().get_block() != &steel_registry::vanilla_blocks::CHEST {
+                return None;
+            }
+            let loot = entity.as_randomizable_container()?.loot_table()?;
+            let pos = entity.get_block_pos().0;
+            Some((
+                (
+                    pos.x.rem_euclid(16) as u8,
+                    pos.z.rem_euclid(16) as u8,
+                    pos.y as i16,
+                ),
+                loot,
+            ))
+        })
+        .collect::<Vec<_>>();
+    loot_chests.sort_unstable_by_key(|(pos, _)| *pos);
+    out.extend_from_slice(
+        &u16::try_from(loot_chests.len())
+            .expect("loot chest count")
+            .to_le_bytes(),
+    );
+    for ((x, z, y), loot) in loot_chests {
+        out.extend_from_slice(&[x, z]);
+        out.extend_from_slice(&y.to_le_bytes());
+        string(&mut out, &loot.loot_table().to_string());
+        out.extend_from_slice(&loot.seed().to_le_bytes());
     }
     out
 }

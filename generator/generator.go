@@ -3,6 +3,7 @@ package generator
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -228,7 +229,7 @@ func fillColumn(pos world.ChunkPos, column *chunk.Column, t *translator, data []
 	c := column.Chunk
 	r := wireReader{data: data}
 	format := string(r.take(4))
-	if format != "SWG1" && format != "SWG2" || int16(r.u16()) != -64 || r.u16() != 24 {
+	if format != "SWG1" && format != "SWG2" && format != "SWG3" || int16(r.u16()) != -64 || r.u16() != 24 {
 		return 0, errors.New("invalid Steel chunk header")
 	}
 	var fallback uint64
@@ -316,7 +317,7 @@ func fillColumn(pos world.ChunkPos, column *chunk.Column, t *translator, data []
 		c.SetBiomeSection(int16(-64+section*16), cells)
 	}
 	var chests []chunk.BlockEntity
-	if format == "SWG2" {
+	if format != "SWG1" {
 		count := int(r.u16())
 		if count > (len(data)-r.offset)/14 {
 			return 0, errors.New("invalid Steel loot-chest count")
@@ -338,6 +339,33 @@ func fillColumn(pos world.ChunkPos, column *chunk.Column, t *translator, data []
 			}})
 		}
 	}
+	var elders []chunk.Entity
+	if format == "SWG3" {
+		count := int(r.u16())
+		if count > (len(data)-r.offset)/4 {
+			return 0, errors.New("invalid Steel elder guardian count")
+		}
+		for range count {
+			local := r.take(2)
+			y := int16(r.u16())
+			if r.err != nil {
+				return 0, r.err
+			}
+			if local[0] >= 16 || local[1] >= 16 || y < -64 || y > 319 {
+				return 0, errors.New("invalid Steel elder guardian position")
+			}
+			var unique [8]byte
+			if _, err := rand.Read(unique[:]); err != nil {
+				return 0, err
+			}
+			x, z := int(pos[0])*16+int(local[0]), int(pos[1])*16+int(local[1])
+			elders = append(elders, chunk.Entity{ID: int64(binary.LittleEndian.Uint64(unique[:])), Data: map[string]any{
+				"identifier": "minecraft:elder_guardian",
+				"Pos":        []float32{float32(x) + .5, float32(y), float32(z) + .5},
+				"Persistent": byte(1),
+			}})
+		}
+	}
 	if r.err != nil {
 		return 0, r.err
 	}
@@ -345,5 +373,6 @@ func fillColumn(pos world.ChunkPos, column *chunk.Column, t *translator, data []
 		return 0, errors.New("trailing Steel chunk bytes")
 	}
 	column.BlockEntities = append(column.BlockEntities, chests...)
+	column.Entities = append(column.Entities, elders...)
 	return fallback, nil
 }

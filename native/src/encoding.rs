@@ -1,9 +1,16 @@
 //! Versioned section palettes for the C interface, independent of registry numbering.
 use rustc_hash::FxHashMap as HashMap;
 use std::sync::LazyLock;
+use steel_core::chunk::Chunk;
+use steel_core::chunk::section::{ChunkSection, Sections};
+use steel_core::world::World;
+use steel_core::worldgen::ChunkGenerator;
 use steel_registry::blocks::block_state_ext::BlockStateExt;
 use steel_registry::{REGISTRY, RegistryExt};
 use steel_utils::BlockStateId;
+use steel_utils::{BlockPos, BoundingBox, Direction, Identifier};
+use steel_worldgen::structure::ocean_monument::OceanMonumentChildPieceKind;
+use steel_worldgen::structure::{ProceduralPieceData, StructurePiecePayload};
 
 pub(crate) static DESCRIPTORS: LazyLock<Vec<Vec<u8>>> = LazyLock::new(|| {
     let mut descriptors = Vec::new();
@@ -51,9 +58,9 @@ fn state_key(id: BlockStateId) -> String {
 }
 
 /// Exports section palettes, x-fastest block indices and 4×4×4 biome indices.
-pub(crate) fn encode(chunk: &steel_core::chunk::Chunk) -> Vec<u8> {
+pub(crate) fn encode(world: &World, chunk: &Chunk) -> Vec<u8> {
     let mut out = Vec::with_capacity(210_000);
-    out.extend_from_slice(b"SWG2");
+    out.extend_from_slice(b"SWG3");
     out.extend_from_slice(&(-64_i16).to_le_bytes());
     out.extend_from_slice(&24_u16.to_le_bytes());
     let sections = chunk.sections();
@@ -155,5 +162,84 @@ pub(crate) fn encode(chunk: &steel_core::chunk::Chunk) -> Vec<u8> {
         string(&mut out, &loot.loot_table().to_string());
         out.extend_from_slice(&loot.seed().to_le_bytes());
     }
+    let elders = monument_elders(world, chunk);
+    out.extend_from_slice(&(elders.len() as u16).to_le_bytes());
+    for (x, z, y) in elders {
+        out.extend_from_slice(&[x, z]);
+        out.extend_from_slice(&y.to_le_bytes());
+    }
     out
+}
+
+fn monument_elders(world: &World, chunk: &Chunk) -> Vec<(u8, u8, i16)> {
+    let id = Identifier::vanilla_static("monument");
+    let references = chunk.structure_references();
+    let Some(origins) = references.get(&id) else {
+        return Vec::new();
+    };
+    let mut elders = Vec::new();
+    for &origin in origins.iter() {
+        let sections = (0..24).map(|_| ChunkSection::new_empty()).collect();
+        let start = Chunk::new(
+            Sections::from_owned(sections),
+            origin,
+            -64,
+            384,
+            std::sync::Weak::new(),
+        );
+        world
+            .chunk_map
+            .world_gen_context
+            .generator
+            .create_structures(&start);
+        let starts = start.structure_starts();
+        let Some(monument) = starts.get(&id) else {
+            continue;
+        };
+        for piece in &monument.pieces {
+            let StructurePiecePayload::Procedural(ProceduralPieceData::OceanMonument(data)) =
+                &piece.payload
+            else {
+                continue;
+            };
+            for child in &data.child_pieces {
+                let (x, y, z) = match child.kind {
+                    OceanMonumentChildPieceKind::WingRoom { main_design: 0 } => (11, 2, 16),
+                    OceanMonumentChildPieceKind::WingRoom { .. } => (11, 5, 13),
+                    OceanMonumentChildPieceKind::Penthouse => (6, 1, 6),
+                    _ => continue,
+                };
+                let pos = monument_pos(child.bounding_box, piece.orientation, x, y, z);
+                if pos.x().div_euclid(16) == chunk.pos().0.x
+                    && pos.z().div_euclid(16) == chunk.pos().0.y
+                {
+                    elders.push((
+                        pos.x().rem_euclid(16) as u8,
+                        pos.z().rem_euclid(16) as u8,
+                        pos.y() as i16,
+                    ));
+                }
+            }
+        }
+    }
+    elders.sort_unstable();
+    elders.dedup();
+    elders
+}
+
+fn monument_pos(
+    b: BoundingBox,
+    orientation: Option<Direction>,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> BlockPos {
+    let (x, z) = match orientation {
+        Some(Direction::North) => (b.min_x() + x, b.max_z() - z),
+        Some(Direction::South) => (b.min_x() + x, b.min_z() + z),
+        Some(Direction::West) => (b.max_x() - z, b.min_z() + x),
+        Some(Direction::East) => (b.min_x() + z, b.min_z() + x),
+        _ => return BlockPos::new(x, y, z),
+    };
+    BlockPos::new(x, b.min_y() + y, z)
 }

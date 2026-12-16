@@ -123,7 +123,7 @@ impl Epoch {
                     .map(|(pos, holder)| {
                         let bytes = holder
                             .try_chunk(ChunkStatus::Full)
-                            .map(|chunk| Arc::<[u8]>::from(encode(chunk)))
+                            .map(|chunk| Arc::<[u8]>::from(encode(&self.world, chunk)))
                             .ok_or_else(|| "Full chunk disappeared before encoding".to_owned());
                         (*pos, bytes)
                     })

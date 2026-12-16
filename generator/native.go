@@ -14,6 +14,7 @@ import (
 	"unsafe"
 
 	"github.com/df-mc/dragonfly/server/block/cube"
+	"github.com/df-mc/dragonfly/server/world"
 )
 
 // nativeContext owns a Rust handle. Generator's lock guards its lifetime.
@@ -71,4 +72,30 @@ func (g *Generator) Strongholds() ([]cube.Pos, error) {
 		}
 	}
 	return starts, nil
+}
+
+func (g *Generator) MonumentOrigin(pos world.ChunkPos) (cube.Pos, bool, error) {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	if g.native == nil {
+		return cube.Pos{}, false, errors.New("Steel generator is closed")
+	}
+	result := C.steel_monument_origin(g.native.handle, C.int32_t(pos[0]), C.int32_t(pos[1]))
+	defer C.steel_buffer_free(result)
+	raw := unsafe.Slice((*byte)(unsafe.Pointer(result.data)), int(result.len))
+	if result.failed != 0 {
+		return cube.Pos{}, false, errors.New(string(raw))
+	}
+	switch len(raw) {
+	case 0:
+		return cube.Pos{}, false, nil
+	case 12:
+		at := cube.Pos{}
+		for axis := range at {
+			at[axis] = int(int32(binary.LittleEndian.Uint32(raw[axis*4:])))
+		}
+		return at, true, nil
+	default:
+		return cube.Pos{}, false, errors.New("invalid monument origin")
+	}
 }

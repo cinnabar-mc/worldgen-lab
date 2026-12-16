@@ -2,9 +2,7 @@
 use rustc_hash::FxHashMap as HashMap;
 use std::sync::LazyLock;
 use steel_core::chunk::Chunk;
-use steel_core::chunk::section::{ChunkSection, Sections};
 use steel_core::world::World;
-use steel_core::worldgen::ChunkGenerator;
 use steel_registry::blocks::block_state_ext::BlockStateExt;
 use steel_registry::{REGISTRY, RegistryExt};
 use steel_utils::BlockStateId;
@@ -179,21 +177,9 @@ fn monument_elders(world: &World, chunk: &Chunk) -> Vec<(u8, u8, i16)> {
     };
     let mut elders = Vec::new();
     for &origin in origins.iter() {
-        let sections = (0..24).map(|_| ChunkSection::new_empty()).collect();
-        let start = Chunk::new(
-            Sections::from_owned(sections),
-            origin,
-            -64,
-            384,
-            std::sync::Weak::new(),
-        );
-        world
-            .chunk_map
-            .world_gen_context
-            .generator
-            .create_structures(&start);
-        let starts = start.structure_starts();
-        let Some(monument) = starts.get(&id) else {
+        let Some(monument) =
+            crate::monument::start(&world.chunk_map.world_gen_context.generator, origin)
+        else {
             continue;
         };
         for piece in &monument.pieces {

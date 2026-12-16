@@ -134,6 +134,12 @@ impl Context {
         })
     }
 
+    pub(crate) fn monument_origin(&self, cx: i32, cz: i32) -> Vec<u8> {
+        assert!(cx.abs_diff(0) <= 1_800_000 && cz.abs_diff(0) <= 1_800_000);
+        self.pool
+            .install(|| crate::monument::origin(&self.generator, cx, cz))
+    }
+
     /// Waits on a completion channel; callers never poll or lock the scheduler.
     pub(crate) fn generate(&self, cx: i32, cz: i32) -> Vec<u8> {
         assert!(

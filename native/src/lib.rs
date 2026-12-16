@@ -1,6 +1,7 @@
 //! SteelMC generation exposed through an owned-buffer C interface.
 mod encoding;
 mod host;
+mod monument;
 mod region;
 mod stream;
 use host::Context;
@@ -107,6 +108,17 @@ pub unsafe extern "C" fn steel_generate_chunk(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn steel_strongholds(handle: *const Arc<Context>) -> Buffer {
     guarded(|| unsafe { (&*handle).strongholds() })
+}
+
+/// # Safety
+/// The context must remain alive during the query.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn steel_monument_origin(
+    handle: *const Arc<Context>,
+    cx: i32,
+    cz: i32,
+) -> Buffer {
+    guarded(|| unsafe { (&*handle).monument_origin(cx, cz) })
 }
 
 /// Releases one context handle after its final generation call.

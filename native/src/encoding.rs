@@ -58,7 +58,7 @@ fn state_key(id: BlockStateId) -> String {
 /// Exports section palettes, x-fastest block indices and 4×4×4 biome indices.
 pub(crate) fn encode(world: &World, chunk: &Chunk) -> Vec<u8> {
     let mut out = Vec::with_capacity(210_000);
-    out.extend_from_slice(b"SWG3");
+    out.extend_from_slice(b"SWG4");
     out.extend_from_slice(&(-64_i16).to_le_bytes());
     out.extend_from_slice(&24_u16.to_le_bytes());
     let sections = chunk.sections();
@@ -165,6 +165,13 @@ pub(crate) fn encode(world: &World, chunk: &Chunk) -> Vec<u8> {
     for (x, z, y) in elders {
         out.extend_from_slice(&[x, z]);
         out.extend_from_slice(&y.to_le_bytes());
+    }
+    let mut allays = chunk.mansion_allay_positions();
+    allays.sort_unstable_by_key(|pos| (pos.x(), pos.z(), pos.y()));
+    out.extend_from_slice(&u16::try_from(allays.len()).expect("allay count").to_le_bytes());
+    for pos in allays {
+        out.extend_from_slice(&[pos.x().rem_euclid(16) as u8, pos.z().rem_euclid(16) as u8]);
+        out.extend_from_slice(&(pos.y() as i16).to_le_bytes());
     }
     out
 }

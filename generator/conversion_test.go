@@ -301,3 +301,36 @@ func TestFillColumnRetainsChestLoot(t *testing.T) {
 		t.Error("accepted a truncated loot seed")
 	}
 }
+
+func TestFillColumnDecodesMansionAllays(t *testing.T) {
+	data, _ := biomeColumnData(conversionSections("uniform"))
+	data[3] = '4'
+	data = binary.LittleEndian.AppendUint16(data, 0)
+	data = binary.LittleEndian.AppendUint16(data, 1)
+	data = append(data, 7, 9)
+	data = binary.LittleEndian.AppendUint16(data, 63)
+	data = binary.LittleEndian.AppendUint16(data, 2)
+	for range 2 {
+		data = append(data, 15, 0)
+		data = binary.LittleEndian.AppendUint16(data, 75)
+	}
+	tr := conversionTranslator(t)
+	pos := world.ChunkPos{-2, 4}
+	column := &chunk.Column{Chunk: testChunk()}
+	if _, err := fillColumn(pos, column, tr, data); err != nil {
+		t.Fatal(err)
+	}
+	if len(column.Entities) != 3 || column.Entities[0].Data["identifier"] != "minecraft:elder_guardian" {
+		t.Fatalf("decoded actors = %v", column.Entities)
+	}
+	a, b := column.Entities[1], column.Entities[2]
+	want := []float32{-16.5, 75, 64.5}
+	if a.ID == b.ID || a.Data["identifier"] != "minecraft:allay" || b.Data["identifier"] != "minecraft:allay" ||
+		a.Data["Persistent"] != byte(1) || !slices.Equal(a.Data["Pos"].([]float32), want) ||
+		!slices.Equal(b.Data["Pos"].([]float32), want) {
+		t.Fatalf("decoded Allays = %v, %v", a, b)
+	}
+	if _, err := fillColumn(pos, &chunk.Column{Chunk: testChunk()}, tr, data[:len(data)-1]); err == nil {
+		t.Error("accepted truncated Allay positions")
+	}
+}

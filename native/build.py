@@ -8,6 +8,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parent
 SOURCE = ROOT / ".steel"
+PATCH = ROOT / "mansion-allays.patch"
 REVISION = "de3147acbcca942888e97ac06a71c4c00be933d1"
 REMOTE = "https://github.com/Steel-Foundation/SteelMC.git"
 
@@ -26,13 +27,17 @@ def prepare():
         SOURCE.mkdir()
         git("init", "--quiet")
         git("remote", "add", "origin", REMOTE)
-    if git("status", "--porcelain", "--untracked-files=no", capture=True):
-        raise RuntimeError("native/.steel has local edits; preserve them, then delete it to refetch")
     head = subprocess.run(["git", "-C", str(SOURCE), "rev-parse", "--verify", "--quiet", "HEAD"],
                           stdout=subprocess.PIPE).stdout.decode().strip()
+    changes = (git("diff", "--no-ext-diff", "--no-color", "--full-index", "--binary", "--unified=0", "HEAD", capture=True)
+               if head else b"")
+    if changes and (head != REVISION or changes != PATCH.read_bytes()):
+        raise RuntimeError("native/.steel has local edits; preserve them, then delete it to refetch")
     if head != REVISION:
         git("fetch", "--depth", "1", "origin", REVISION)
         git("checkout", "--quiet", "--detach", "FETCH_HEAD")
+    if not changes:
+        git("apply", "--unidiff-zero", str(PATCH))
 
 
 def main():

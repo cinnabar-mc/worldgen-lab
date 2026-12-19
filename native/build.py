@@ -8,7 +8,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parent
 SOURCE = ROOT / ".steel"
-PATCH = ROOT / "mansion-allays.patch"
+PATCH = ROOT / "structure-actors.patch"
 REVISION = "de3147acbcca942888e97ac06a71c4c00be933d1"
 REMOTE = "https://github.com/Steel-Foundation/SteelMC.git"
 

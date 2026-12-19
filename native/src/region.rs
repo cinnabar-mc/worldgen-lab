@@ -57,7 +57,7 @@ async fn fill(
                 let Some(chunk) = holder.try_chunk(ChunkStatus::Full) else {
                     return Err("Full chunk disappeared before encoding".to_owned());
                 };
-                Ok(Arc::<[u8]>::from(encode(world, chunk)))
+                Ok(Arc::<[u8]>::from(encode(chunk)))
             })
             .collect()
     })

@@ -77,7 +77,7 @@ The `player` pattern simulates a player's view disc moving through fresh terrain
 
 ## Limits
 
-Overworld only (Y −64 to 319). No block entities, loot or mobs.
+Overworld only (Y −64 to 319). Structure mobs and the loot tables of structure containers are exported. Other block entities are not, and loot is left for the server to roll.
 
 ## Licence
 

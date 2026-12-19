@@ -2,13 +2,9 @@
 use rustc_hash::FxHashMap as HashMap;
 use std::sync::LazyLock;
 use steel_core::chunk::Chunk;
-use steel_core::world::World;
 use steel_registry::blocks::block_state_ext::BlockStateExt;
 use steel_registry::{REGISTRY, RegistryExt};
 use steel_utils::BlockStateId;
-use steel_utils::{BlockPos, BoundingBox, Direction, Identifier};
-use steel_worldgen::structure::ocean_monument::OceanMonumentChildPieceKind;
-use steel_worldgen::structure::{ProceduralPieceData, StructurePiecePayload};
 
 pub(crate) static DESCRIPTORS: LazyLock<Vec<Vec<u8>>> = LazyLock::new(|| {
     let mut descriptors = Vec::new();
@@ -56,9 +52,9 @@ fn state_key(id: BlockStateId) -> String {
 }
 
 /// Exports section palettes, x-fastest block indices and 4×4×4 biome indices.
-pub(crate) fn encode(world: &World, chunk: &Chunk) -> Vec<u8> {
+pub(crate) fn encode(chunk: &Chunk) -> Vec<u8> {
     let mut out = Vec::with_capacity(210_000);
-    out.extend_from_slice(b"SWG4");
+    out.extend_from_slice(b"SWG5");
     out.extend_from_slice(&(-64_i16).to_le_bytes());
     out.extend_from_slice(&24_u16.to_le_bytes());
     let sections = chunk.sections();
@@ -129,14 +125,13 @@ pub(crate) fn encode(world: &World, chunk: &Chunk) -> Vec<u8> {
             out.extend_from_slice(&index.to_le_bytes());
         }
     }
-    let mut loot_chests = chunk
+    let mut containers = chunk
         .get_block_entities()
         .into_iter()
         .filter_map(|entity| {
-            if entity.get_block_state().get_block() != &steel_registry::vanilla_blocks::CHEST {
-                return None;
-            }
-            let loot = entity.as_randomizable_container()?.loot_table()?;
+            let data = entity.save_custom_only();
+            let table = data.string("LootTable")?.to_string();
+            let seed = data.long("LootTableSeed").unwrap_or_default();
             let pos = entity.get_block_pos().0;
             Some((
                 (
@@ -144,95 +139,49 @@ pub(crate) fn encode(world: &World, chunk: &Chunk) -> Vec<u8> {
                     pos.z.rem_euclid(16) as u8,
                     pos.y as i16,
                 ),
-                loot,
+                entity.get_block_state().get_block().key.to_string(),
+                table,
+                seed,
             ))
         })
         .collect::<Vec<_>>();
-    loot_chests.sort_unstable_by_key(|(pos, _)| *pos);
+    containers.sort_unstable_by_key(|(pos, ..)| *pos);
     out.extend_from_slice(
-        &u16::try_from(loot_chests.len())
-            .expect("loot chest count")
+        &u16::try_from(containers.len())
+            .expect("loot container count")
             .to_le_bytes(),
     );
-    for ((x, z, y), loot) in loot_chests {
+    for ((x, z, y), block, table, seed) in containers {
         out.extend_from_slice(&[x, z]);
         out.extend_from_slice(&y.to_le_bytes());
-        string(&mut out, &loot.loot_table().to_string());
-        out.extend_from_slice(&loot.seed().to_le_bytes());
+        string(&mut out, &block);
+        string(&mut out, &table);
+        out.extend_from_slice(&seed.to_le_bytes());
     }
-    let elders = monument_elders(world, chunk);
-    out.extend_from_slice(&(elders.len() as u16).to_le_bytes());
-    for (x, z, y) in elders {
-        out.extend_from_slice(&[x, z]);
-        out.extend_from_slice(&y.to_le_bytes());
-    }
-    let mut allays = chunk.mansion_allay_positions();
-    allays.sort_unstable_by_key(|pos| (pos.x(), pos.z(), pos.y()));
-    out.extend_from_slice(&u16::try_from(allays.len()).expect("allay count").to_le_bytes());
-    for pos in allays {
-        out.extend_from_slice(&[pos.x().rem_euclid(16) as u8, pos.z().rem_euclid(16) as u8]);
-        out.extend_from_slice(&(pos.y() as i16).to_le_bytes());
+    let mut actors = chunk.structure_actors();
+    actors.sort_by(|a, b| {
+        (a.position.x.total_cmp(&b.position.x))
+            .then(a.position.z.total_cmp(&b.position.z))
+            .then(a.position.y.total_cmp(&b.position.y))
+            .then_with(|| a.entity_type.key.cmp(&b.entity_type.key))
+    });
+    out.extend_from_slice(
+        &u16::try_from(actors.len())
+            .expect("structure actor count")
+            .to_le_bytes(),
+    );
+    for actor in actors {
+        string(&mut out, &actor.entity_type.key.to_string());
+        for coordinate in [actor.position.x, actor.position.y, actor.position.z] {
+            out.extend_from_slice(&coordinate.to_le_bytes());
+        }
+        out.extend_from_slice(&actor.yaw.to_le_bytes());
+        out.extend_from_slice(
+            &u32::try_from(actor.nbt.len())
+                .expect("structure actor data")
+                .to_le_bytes(),
+        );
+        out.extend_from_slice(&actor.nbt);
     }
     out
-}
-
-fn monument_elders(world: &World, chunk: &Chunk) -> Vec<(u8, u8, i16)> {
-    let id = Identifier::vanilla_static("monument");
-    let references = chunk.structure_references();
-    let Some(origins) = references.get(&id) else {
-        return Vec::new();
-    };
-    let mut elders = Vec::new();
-    for &origin in origins.iter() {
-        let Some(monument) =
-            crate::monument::start(&world.chunk_map.world_gen_context.generator, origin)
-        else {
-            continue;
-        };
-        for piece in &monument.pieces {
-            let StructurePiecePayload::Procedural(ProceduralPieceData::OceanMonument(data)) =
-                &piece.payload
-            else {
-                continue;
-            };
-            for child in &data.child_pieces {
-                let (x, y, z) = match child.kind {
-                    OceanMonumentChildPieceKind::WingRoom { main_design: 0 } => (11, 2, 16),
-                    OceanMonumentChildPieceKind::WingRoom { .. } => (11, 5, 13),
-                    OceanMonumentChildPieceKind::Penthouse => (6, 1, 6),
-                    _ => continue,
-                };
-                let pos = monument_pos(child.bounding_box, piece.orientation, x, y, z);
-                if pos.x().div_euclid(16) == chunk.pos().0.x
-                    && pos.z().div_euclid(16) == chunk.pos().0.y
-                {
-                    elders.push((
-                        pos.x().rem_euclid(16) as u8,
-                        pos.z().rem_euclid(16) as u8,
-                        pos.y() as i16,
-                    ));
-                }
-            }
-        }
-    }
-    elders.sort_unstable();
-    elders.dedup();
-    elders
-}
-
-fn monument_pos(
-    b: BoundingBox,
-    orientation: Option<Direction>,
-    x: i32,
-    y: i32,
-    z: i32,
-) -> BlockPos {
-    let (x, z) = match orientation {
-        Some(Direction::North) => (b.min_x() + x, b.max_z() - z),
-        Some(Direction::South) => (b.min_x() + x, b.min_z() + z),
-        Some(Direction::West) => (b.max_x() - z, b.min_z() + x),
-        Some(Direction::East) => (b.min_x() + z, b.min_z() + x),
-        _ => return BlockPos::new(x, y, z),
-    };
-    BlockPos::new(x, b.min_y() + y, z)
 }

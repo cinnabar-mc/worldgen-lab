@@ -3,7 +3,6 @@ package generator
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -229,7 +228,7 @@ func fillColumn(pos world.ChunkPos, column *chunk.Column, t *translator, data []
 	c := column.Chunk
 	r := wireReader{data: data}
 	format := string(r.take(4))
-	if format != "SWG1" && format != "SWG2" && format != "SWG3" && format != "SWG4" || int16(r.u16()) != -64 || r.u16() != 24 {
+	if format != "SWG1" && format != "SWG5" || int16(r.u16()) != -64 || r.u16() != 24 {
 		return 0, errors.New("invalid Steel chunk header")
 	}
 	var fallback uint64
@@ -316,41 +315,14 @@ func fillColumn(pos world.ChunkPos, column *chunk.Column, t *translator, data []
 		}
 		c.SetBiomeSection(int16(-64+section*16), cells)
 	}
-	var chests []chunk.BlockEntity
-	if format != "SWG1" {
-		count := int(r.u16())
-		if count > (len(data)-r.offset)/14 {
-			return 0, errors.New("invalid Steel loot-chest count")
-		}
-		for range count {
-			local := r.take(2)
-			y := int16(r.u16())
-			table := r.text()
-			seed := r.take(8)
-			if r.err != nil {
-				return 0, r.err
-			}
-			if local[0] >= 16 || local[1] >= 16 || y < -64 || y > 319 || table == "" {
-				return 0, errors.New("invalid Steel loot chest")
-			}
-			at := cube.Pos{int(pos[0])*16 + int(local[0]), int(y), int(pos[1])*16 + int(local[1])}
-			chests = append(chests, chunk.BlockEntity{Pos: at, Data: map[string]any{
-				"id": "Chest", "LootTable": table, "LootTableSeed": int64(binary.LittleEndian.Uint64(seed)),
-			}})
-		}
-	}
+	var containers []chunk.BlockEntity
 	var actors []chunk.Entity
-	if format == "SWG3" || format == "SWG4" {
+	if format == "SWG5" {
 		var err error
-		actors, err = r.readActors(pos, "minecraft:elder_guardian", nil)
-		if err != nil {
+		if containers, err = r.readLootContainers(pos); err != nil {
 			return 0, err
 		}
-	}
-	if format == "SWG4" {
-		var err error
-		actors, err = r.readActors(pos, "minecraft:allay", actors)
-		if err != nil {
+		if actors, err = r.readActors(pos); err != nil {
 			return 0, err
 		}
 	}
@@ -360,35 +332,7 @@ func fillColumn(pos world.ChunkPos, column *chunk.Column, t *translator, data []
 	if r.offset != len(data) {
 		return 0, errors.New("trailing Steel chunk bytes")
 	}
-	column.BlockEntities = append(column.BlockEntities, chests...)
+	column.BlockEntities = append(column.BlockEntities, containers...)
 	column.Entities = append(column.Entities, actors...)
 	return fallback, nil
-}
-
-func (r *wireReader) readActors(pos world.ChunkPos, identifier string, actors []chunk.Entity) ([]chunk.Entity, error) {
-	count := int(r.u16())
-	if count > (len(r.data)-r.offset)/4 {
-		return nil, errors.New("invalid Steel structure actor count")
-	}
-	for range count {
-		local := r.take(2)
-		y := int16(r.u16())
-		if r.err != nil {
-			return nil, r.err
-		}
-		if local[0] >= 16 || local[1] >= 16 || y < -64 || y > 319 {
-			return nil, errors.New("invalid Steel structure actor position")
-		}
-		var unique [8]byte
-		if _, err := rand.Read(unique[:]); err != nil {
-			return nil, err
-		}
-		x, z := int(pos[0])*16+int(local[0]), int(pos[1])*16+int(local[1])
-		actors = append(actors, chunk.Entity{ID: int64(binary.LittleEndian.Uint64(unique[:])), Data: map[string]any{
-			"identifier": identifier,
-			"Pos":        []float32{float32(x) + .5, float32(y), float32(z) + .5},
-			"Persistent": byte(1),
-		}})
-	}
-	return actors, nil
 }

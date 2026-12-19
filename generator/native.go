@@ -17,17 +17,19 @@ import (
 	"github.com/df-mc/dragonfly/server/world"
 )
 
+var nativeDimensions = map[world.Dimension]uint8{world.Overworld: 0, world.Nether: 1, world.End: 2}
+
 // nativeContext owns a Rust handle. Generator's lock guards its lifetime.
 type nativeContext struct{ handle *C.SteelContext }
 
-// openNative acquires the process's shared Steel context for this seed.
-func openNative(seed int64, workers, cacheChunks int, deterministic bool) (*nativeContext, error) {
+// openNative acquires the process's shared Steel context for this dimension and seed.
+func openNative(dimension uint8, seed int64, workers, cacheChunks int, deterministic bool) (*nativeContext, error) {
 	var mode C.uint8_t
 	if deterministic {
 		mode = 1
 	}
 	var result C.SteelBuffer
-	handle := C.steel_context_new(C.int64_t(seed), C.uint32_t(workers), C.uint32_t(cacheChunks), mode, &result)
+	handle := C.steel_context_new(C.uint8_t(dimension), C.int64_t(seed), C.uint32_t(workers), C.uint32_t(cacheChunks), mode, &result)
 	defer C.steel_buffer_free(result)
 	if result.failed != 0 {
 		return nil, errors.New(string(unsafe.Slice((*byte)(unsafe.Pointer(result.data)), int(result.len))))
@@ -74,28 +76,38 @@ func (g *Generator) Strongholds() ([]cube.Pos, error) {
 	return starts, nil
 }
 
-func (g *Generator) MonumentOrigin(pos world.ChunkPos) (cube.Pos, bool, error) {
+// Piece is the box that one piece of a structure occupies, both corners included.
+type Piece struct{ Min, Max cube.Pos }
+
+// StructurePieces returns the pieces of a structure, such as "fortress" or
+// "monument", that reach into a chunk.
+func (g *Generator) StructurePieces(structure string, pos world.ChunkPos) ([]Piece, error) {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 	if g.native == nil {
-		return cube.Pos{}, false, errors.New("Steel generator is closed")
+		return nil, errors.New("Steel generator is closed")
 	}
-	result := C.steel_monument_origin(g.native.handle, C.int32_t(pos[0]), C.int32_t(pos[1]))
+	name := []byte(structure)
+	if len(name) == 0 {
+		return nil, errors.New("empty structure name")
+	}
+	result := C.steel_structure_pieces(g.native.handle, (*C.uint8_t)(unsafe.Pointer(&name[0])), C.size_t(len(name)), C.int32_t(pos[0]), C.int32_t(pos[1]))
 	defer C.steel_buffer_free(result)
 	raw := unsafe.Slice((*byte)(unsafe.Pointer(result.data)), int(result.len))
 	if result.failed != 0 {
-		return cube.Pos{}, false, errors.New(string(raw))
+		return nil, errors.New(string(raw))
 	}
-	switch len(raw) {
-	case 0:
-		return cube.Pos{}, false, nil
-	case 12:
-		at := cube.Pos{}
-		for axis := range at {
-			at[axis] = int(int32(binary.LittleEndian.Uint32(raw[axis*4:])))
+	if len(raw)%24 != 0 {
+		return nil, errors.New("invalid structure pieces")
+	}
+	pieces := make([]Piece, len(raw)/24)
+	for i := range pieces {
+		for _, corner := range []*cube.Pos{&pieces[i].Min, &pieces[i].Max} {
+			for axis := range corner {
+				corner[axis] = int(int32(binary.LittleEndian.Uint32(raw)))
+				raw = raw[4:]
+			}
 		}
-		return at, true, nil
-	default:
-		return cube.Pos{}, false, errors.New("invalid monument origin")
 	}
+	return pieces, nil
 }

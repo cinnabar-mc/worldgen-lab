@@ -156,7 +156,7 @@ index 240f5dd0f041a5398ab1cf6ba260699188f51f95..08a1363a103e79b3e360466efa5207a0
 +    }
 +    placer.record_structure_actor(entity_type, entity_pos, &nbt);
 diff --git a/steel-core/src/worldgen/structure/piece_placer/template_piece.rs b/steel-core/src/worldgen/structure/piece_placer/template_piece.rs
-index 4b5542bec6f48ecc996697a44336c21579f8e4f2..4347bdf34415aeeb8d2badc477cde5365aa7eb5f 100644
+index 4b5542bec6f48ecc996697a44336c21579f8e4f2..b73d6f7fe6c7e019beff9e97591dd5ee06faa2be 100644
 --- a/steel-core/src/worldgen/structure/piece_placer/template_piece.rs
 +++ b/steel-core/src/worldgen/structure/piece_placer/template_piece.rs
 @@ -395,0 +396,6 @@ impl StructurePiecePlacer {
@@ -166,7 +166,30 @@ index 4b5542bec6f48ecc996697a44336c21579f8e4f2..4347bdf34415aeeb8d2badc477cde536
 +            0.0,
 +            &NbtCompound::new(),
 +        );
-@@ -609,0 +616,6 @@ impl StructurePiecePlacer {
+@@ -507,0 +514,6 @@ impl StructurePiecePlacer {
++        region.record_structure_actor(
++            &vanilla_entities::SHULKER,
++            entity_pos,
++            0.0,
++            &NbtCompound::new(),
++        );
+@@ -523,0 +536,15 @@ impl StructurePiecePlacer {
++        let mut nbt = NbtCompound::new();
++        nbt.insert("Facing", direction as i8);
++        let mut item = NbtCompound::new();
++        item.insert("id", "minecraft:elytra");
++        nbt.insert("Item", item);
++        region.record_structure_actor(
++            &vanilla_entities::ITEM_FRAME,
++            DVec3::new(
++                f64::from(pos.x()) + 0.5,
++                f64::from(pos.y()) + 0.5,
++                f64::from(pos.z()) + 0.5,
++            ),
++            0.0,
++            &nbt,
++        );
+@@ -609,0 +637,6 @@ impl StructurePiecePlacer {
 +        region.record_structure_actor(
 +            entity_type,
 +            entity_pos + DVec3::new(0.5, 0.0, 0.5),

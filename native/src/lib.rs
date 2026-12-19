@@ -1,15 +1,16 @@
 //! SteelMC generation exposed through an owned-buffer C interface.
 mod encoding;
 mod host;
-mod monument;
 mod region;
 mod stream;
-use host::Context;
+mod structures;
+use host::{Context, Dimension};
 use rustc_hash::FxHashMap as HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 
-static CONTEXTS: LazyLock<Mutex<HashMap<i64, Weak<Context>>>> = LazyLock::new(Mutex::default);
+static CONTEXTS: LazyLock<Mutex<HashMap<(Dimension, i64), Weak<Context>>>> =
+    LazyLock::new(Mutex::default);
 /// Rust-owned bytes; callers must release them once using steel_buffer_free.
 #[repr(C)]
 pub struct Buffer {
@@ -40,12 +41,13 @@ fn guarded(f: impl FnOnce() -> Vec<u8>) -> Buffer {
     }
 }
 
-/// Acquires a shared context for a seed. The error output must point to writable Buffer storage.
+/// Acquires a shared context for a dimension (0 overworld, 1 Nether, 2 End) and seed. The error output must point to writable Buffer storage.
 ///
 /// # Safety
 /// `error` must be valid for one Buffer write. Free the returned handle once, after all calls finish.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn steel_context_new(
+    dimension: u8,
     seed: i64,
     workers: u32,
     cache_chunks: u32,
@@ -54,6 +56,7 @@ pub unsafe extern "C" fn steel_context_new(
 ) -> *mut Arc<Context> {
     let mut handle = std::ptr::null_mut();
     let result = guarded(|| {
+        let dimension = Dimension::from_id(dimension);
         let workers = workers as usize;
         let cache_chunks = cache_chunks as usize;
         let deterministic = deterministic != 0;
@@ -67,20 +70,27 @@ pub unsafe extern "C" fn steel_context_new(
         );
         let mut contexts = CONTEXTS.lock().expect("context registry lock");
         contexts.retain(|_, value| value.strong_count() != 0);
-        let context = if let Some(context) = contexts.get(&seed).and_then(Weak::upgrade) {
-            if context.workers != workers
-                || context.cache_chunks != cache_chunks
-                || context.deterministic != deterministic
-            {
-                drop(contexts);
-                panic!("seed already open with different generation settings");
-            }
-            context
-        } else {
-            let context = Arc::new(Context::new(seed, workers, cache_chunks, deterministic));
-            contexts.insert(seed, Arc::downgrade(&context));
-            context
-        };
+        let context =
+            if let Some(context) = contexts.get(&(dimension, seed)).and_then(Weak::upgrade) {
+                if context.workers != workers
+                    || context.cache_chunks != cache_chunks
+                    || context.deterministic != deterministic
+                {
+                    drop(contexts);
+                    panic!("seed already open with different generation settings");
+                }
+                context
+            } else {
+                let context = Arc::new(Context::new(
+                    dimension,
+                    seed,
+                    workers,
+                    cache_chunks,
+                    deterministic,
+                ));
+                contexts.insert((dimension, seed), Arc::downgrade(&context));
+                context
+            };
         handle = Box::into_raw(Box::new(context));
         Vec::new()
     });
@@ -111,14 +121,20 @@ pub unsafe extern "C" fn steel_strongholds(handle: *const Arc<Context>) -> Buffe
 }
 
 /// # Safety
-/// The context must remain alive during the query.
+/// The context must remain alive during the query and `name` must point to `len` bytes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn steel_monument_origin(
+pub unsafe extern "C" fn steel_structure_pieces(
     handle: *const Arc<Context>,
+    name: *const u8,
+    len: usize,
     cx: i32,
     cz: i32,
 ) -> Buffer {
-    guarded(|| unsafe { (&*handle).monument_origin(cx, cz) })
+    guarded(|| unsafe {
+        let name = std::str::from_utf8(std::slice::from_raw_parts(name, len))
+            .expect("structure name is not UTF-8");
+        (&*handle).structure_pieces(name, cx, cz)
+    })
 }
 
 /// Releases one context handle after its final generation call.

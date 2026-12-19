@@ -8,9 +8,11 @@ import (
 	"math/rand/v2"
 	"strings"
 
+	"github.com/df-mc/dragonfly/server/block"
+	"github.com/df-mc/dragonfly/server/block/cube"
+	"github.com/df-mc/dragonfly/server/item"
 	"github.com/df-mc/dragonfly/server/world"
 	"github.com/df-mc/dragonfly/server/world/chunk"
-	"github.com/sandertv/gophertunnel/minecraft/nbt"
 )
 
 var villagerProfessions = map[string]int32{
@@ -32,7 +34,7 @@ var catVariants = map[string]int32{
 
 const villagerSkins = 6
 
-// structureActors maps the Java entities that overworld structures place to
+// structureActors maps the Java entities that structures place to
 // the Bedrock identifier they are saved under and the conversion of their own
 // data. Entities missing here are not generated.
 var structureActors = map[string]struct {
@@ -47,10 +49,14 @@ var structureActors = map[string]struct {
 	"minecraft:drowned":         {identifier: "minecraft:drowned"},
 	"minecraft:elder_guardian":  {identifier: "minecraft:elder_guardian"},
 	"minecraft:evoker":          {identifier: "minecraft:evocation_illager"},
+	"minecraft:hoglin":          {identifier: "minecraft:hoglin"},
 	"minecraft:horse":           {"minecraft:horse", convertHorse},
 	"minecraft:iron_golem":      {identifier: "minecraft:iron_golem"},
 	"minecraft:pig":             {identifier: "minecraft:pig"},
+	"minecraft:piglin":          {"minecraft:piglin", convertPiglin},
+	"minecraft:piglin_brute":    {identifier: "minecraft:piglin_brute"},
 	"minecraft:sheep":           {"minecraft:sheep", convertSheep},
+	"minecraft:shulker":         {identifier: "minecraft:shulker"},
 	"minecraft:villager":        {"minecraft:villager_v2", convertVillager},
 	"minecraft:vindicator":      {identifier: "minecraft:vindicator"},
 	"minecraft:witch":           {identifier: "minecraft:witch"},
@@ -85,6 +91,17 @@ func attribute(name string, value float32) map[string]any {
 	return map[string]any{"Name": name, "Base": value, "Current": value, "Max": value, "DefaultMax": value}
 }
 
+func convertPiglin(java, bedrock map[string]any) {
+	if baby, _ := java["IsBaby"].(byte); baby != 0 {
+		bedrock["IsBaby"], bedrock["Age"] = baby, int32(-24000)
+	}
+	equipment, _ := java["equipment"].(map[string]any)
+	hand, _ := equipment["mainhand"].(map[string]any)
+	if name, ok := hand["id"].(string); ok {
+		bedrock["Mainhand"] = []any{map[string]any{"Name": name, "Count": byte(1), "Damage": int16(0)}}
+	}
+}
+
 func convertSheep(java, bedrock map[string]any) {
 	colour, _ := java["Color"].(byte)
 	bedrock["Color"] = colour
@@ -98,9 +115,8 @@ func convertVillager(java, bedrock map[string]any) {
 	bedrock["SkinID"] = rand.Int32N(villagerSkins)
 }
 
-func (r *wireReader) readActors(pos world.ChunkPos) ([]chunk.Entity, error) {
-	count := int(r.u16())
-	var actors []chunk.Entity
+func (r *wireReader) readActors(pos world.ChunkPos, column *chunk.Column) error {
+	count, limits := int(r.u16()), column.Chunk.Range()
 	for range count {
 		name := r.text()
 		var at [3]float64
@@ -110,18 +126,22 @@ func (r *wireReader) readActors(pos world.ChunkPos) ([]chunk.Entity, error) {
 		yaw := math.Float32frombits(r.u32())
 		data := r.take(int(r.u32()))
 		if r.err != nil {
-			return nil, r.err
+			return r.err
 		}
-		if !(math.Floor(at[0]/16) == float64(pos[0]) && math.Floor(at[2]/16) == float64(pos[1]) && at[1] >= -64 && at[1] < 320) {
-			return nil, errors.New("invalid Steel structure actor position")
+		if !(math.Floor(at[0]/16) == float64(pos[0]) && math.Floor(at[2]/16) == float64(pos[1]) && at[1] >= float64(limits[0]) && at[1] < float64(limits[1]+1)) {
+			return errors.New("invalid Steel structure actor position")
 		}
 		kind, ok := structureActors[name]
-		if !ok {
+		if !ok && name != "minecraft:item_frame" {
 			continue
 		}
-		java := map[string]any{}
-		if err := nbt.UnmarshalEncoding(append([]byte{10, 0, 0}, data...), &java, nbt.BigEndian); err != nil {
-			return nil, fmt.Errorf("decode Steel structure actor %s: %w", strings.TrimPrefix(name, "minecraft:"), err)
+		java, err := decodeCompound(data)
+		if err != nil {
+			return fmt.Errorf("decode Steel structure actor %s: %w", strings.TrimPrefix(name, "minecraft:"), err)
+		}
+		if name == "minecraft:item_frame" {
+			placeItemFrame(column, cube.Pos{int(math.Floor(at[0])), int(math.Floor(at[1])), int(math.Floor(at[2]))}, java)
+			continue
 		}
 		bedrock := map[string]any{
 			"identifier": kind.identifier,
@@ -135,9 +155,25 @@ func (r *wireReader) readActors(pos world.ChunkPos) ([]chunk.Entity, error) {
 		if kind.convert != nil {
 			kind.convert(java, bedrock)
 		}
-		actors = append(actors, chunk.Entity{ID: rand.Int64(), Data: bedrock})
+		column.Entities = append(column.Entities, chunk.Entity{ID: rand.Int64(), Data: bedrock})
 	}
-	return actors, nil
+	return nil
+}
+
+// placeItemFrame places the block that holds the elytra of an end ship, which is
+// an entity in Java.
+func placeItemFrame(column *chunk.Column, pos cube.Pos, java map[string]any) {
+	facing, _ := java["Facing"].(byte)
+	data, _ := java["Item"].(map[string]any)
+	name, _ := data["id"].(string)
+	it, ok := world.ItemByName(name, 0)
+	registry, finalized := column.Chunk.BlockRegistry().(world.BlockRegistry)
+	if !ok || !finalized || facing > 5 {
+		return
+	}
+	frame := block.ItemFrame{Facing: cube.Face(facing).Opposite(), Item: item.NewStack(it, 1), DropChance: 1}
+	column.Chunk.SetBlock(uint8(pos[0]&15), int16(pos[1]), uint8(pos[2]&15), 0, registry.BlockRuntimeID(frame))
+	column.BlockEntities = append(column.BlockEntities, chunk.BlockEntity{Pos: pos, Data: frame.EncodeNBT()})
 }
 
 func (r *wireReader) u32() uint32 {

@@ -31,6 +31,12 @@ fn string(out: &mut Vec<u8>, value: &str) {
     out.extend_from_slice(value.as_bytes());
 }
 
+fn bytes(out: &mut Vec<u8>, value: &[u8]) {
+    let len = u32::try_from(value.len()).expect("chunk NBT payload exceeds u32");
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(value);
+}
+
 /// Formats a Java state by name and sorted properties, independently of registry numbering.
 fn state_key(id: BlockStateId) -> String {
     let block = id.get_block();
@@ -54,10 +60,12 @@ fn state_key(id: BlockStateId) -> String {
 /// Exports section palettes, x-fastest block indices and 4×4×4 biome indices.
 pub(crate) fn encode(chunk: &Chunk) -> Vec<u8> {
     let mut out = Vec::with_capacity(210_000);
-    out.extend_from_slice(b"SWG5");
-    out.extend_from_slice(&(-64_i16).to_le_bytes());
-    out.extend_from_slice(&24_u16.to_le_bytes());
+    out.extend_from_slice(b"SWG6");
     let sections = chunk.sections();
+    let min_y = i16::try_from(chunk.min_y()).expect("chunk floor");
+    let section_count = u16::try_from(sections.sections.len()).expect("section count");
+    out.extend_from_slice(&min_y.to_le_bytes());
+    out.extend_from_slice(&section_count.to_le_bytes());
     // Y-then-Z-then-X order across the whole chunk, so each section is one contiguous slice.
     let mut blocks = vec![BlockStateId::default(); sections.sections.len() * 4096];
     let mut column = Vec::new();
@@ -125,13 +133,14 @@ pub(crate) fn encode(chunk: &Chunk) -> Vec<u8> {
             out.extend_from_slice(&index.to_le_bytes());
         }
     }
-    let mut containers = chunk
+    let mut block_entities = chunk
         .get_block_entities()
         .into_iter()
         .filter_map(|entity| {
             let data = entity.save_custom_only();
-            let table = data.string("LootTable")?.to_string();
-            let seed = data.long("LootTableSeed").unwrap_or_default();
+            if data.is_empty() {
+                return None;
+            }
             let pos = entity.get_block_pos().0;
             Some((
                 (
@@ -140,23 +149,23 @@ pub(crate) fn encode(chunk: &Chunk) -> Vec<u8> {
                     pos.y as i16,
                 ),
                 entity.get_block_state().get_block().key.to_string(),
-                table,
-                seed,
+                data,
             ))
         })
         .collect::<Vec<_>>();
-    containers.sort_unstable_by_key(|(pos, ..)| *pos);
+    block_entities.sort_unstable_by_key(|(pos, ..)| *pos);
     out.extend_from_slice(
-        &u16::try_from(containers.len())
-            .expect("loot container count")
+        &u16::try_from(block_entities.len())
+            .expect("block entity count")
             .to_le_bytes(),
     );
-    for ((x, z, y), block, table, seed) in containers {
+    for ((x, z, y), block, data) in block_entities {
         out.extend_from_slice(&[x, z]);
         out.extend_from_slice(&y.to_le_bytes());
         string(&mut out, &block);
-        string(&mut out, &table);
-        out.extend_from_slice(&seed.to_le_bytes());
+        let mut payload = Vec::new();
+        data.write(&mut payload);
+        bytes(&mut out, &payload);
     }
     let mut actors = chunk.structure_actors();
     actors.sort_by(|a, b| {
@@ -176,12 +185,7 @@ pub(crate) fn encode(chunk: &Chunk) -> Vec<u8> {
             out.extend_from_slice(&coordinate.to_le_bytes());
         }
         out.extend_from_slice(&actor.yaw.to_le_bytes());
-        out.extend_from_slice(
-            &u32::try_from(actor.nbt.len())
-                .expect("structure actor data")
-                .to_le_bytes(),
-        );
-        out.extend_from_slice(&actor.nbt);
+        bytes(&mut out, &actor.nbt);
     }
     out
 }

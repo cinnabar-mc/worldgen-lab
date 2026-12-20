@@ -10,6 +10,7 @@ SteelContext *steel_context_new(uint8_t dimension, int64_t seed, uint32_t worker
 SteelBuffer steel_generate_chunk(const SteelContext *context, int32_t cx, int32_t cz);
 SteelBuffer steel_strongholds(const SteelContext *context);
 SteelBuffer steel_structure_pieces(const SteelContext *context, const uint8_t *name, size_t len, int32_t cx, int32_t cz);
+SteelBuffer steel_locate_structure(const SteelContext *context, const uint8_t *name, size_t len, int32_t x, int32_t z, int32_t radius, const uint8_t *skip, size_t skip_len);
 void steel_context_free(SteelContext *context);
 void steel_buffer_free(SteelBuffer buffer);
 #endif

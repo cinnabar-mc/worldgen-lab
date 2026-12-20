@@ -76,6 +76,44 @@ func (g *Generator) Strongholds() ([]cube.Pos, error) {
 	return starts, nil
 }
 
+// LocateStructure returns the position of the structure, such as "monument" or
+// "village_plains", that starts nearest to a block, looking at most radius steps
+// of its placement grid out. Positions in skip are passed over. It returns false
+// if none was found.
+func (g *Generator) LocateStructure(structure string, x, z, radius int, skip []cube.Pos) (cube.Pos, bool, error) {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	if g.native == nil {
+		return cube.Pos{}, false, errors.New("Steel generator is closed")
+	}
+	name := []byte(structure)
+	if len(name) == 0 {
+		return cube.Pos{}, false, errors.New("empty structure name")
+	}
+	skipped := make([]byte, 0, len(skip)*12+1)
+	for _, pos := range skip {
+		for _, v := range pos {
+			skipped = binary.LittleEndian.AppendUint32(skipped, uint32(int32(v)))
+		}
+	}
+	skipped = append(skipped, 0)
+	result := C.steel_locate_structure(g.native.handle, (*C.uint8_t)(unsafe.Pointer(&name[0])), C.size_t(len(name)),
+		C.int32_t(x), C.int32_t(z), C.int32_t(radius), (*C.uint8_t)(unsafe.Pointer(&skipped[0])), C.size_t(len(skip)))
+	defer C.steel_buffer_free(result)
+	raw := unsafe.Slice((*byte)(unsafe.Pointer(result.data)), int(result.len))
+	if result.failed != 0 {
+		return cube.Pos{}, false, errors.New(string(raw))
+	}
+	if len(raw) != 12 {
+		return cube.Pos{}, false, nil
+	}
+	var pos cube.Pos
+	for axis := range pos {
+		pos[axis] = int(int32(binary.LittleEndian.Uint32(raw[axis*4:])))
+	}
+	return pos, true, nil
+}
+
 // Piece is the box that one piece of a structure occupies, both corners included.
 type Piece struct{ Min, Max cube.Pos }
 

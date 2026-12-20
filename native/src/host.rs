@@ -168,6 +168,20 @@ impl Context {
             .install(|| crate::structures::pieces(&self.generator, name, cx, cz))
     }
 
+    pub(crate) fn locate_structure(
+        &self,
+        name: &str,
+        x: i32,
+        z: i32,
+        radius: i32,
+        skip: &[BlockPos],
+    ) -> Vec<u8> {
+        assert!(x.abs_diff(0) <= 29_000_000 && z.abs_diff(0) <= 29_000_000);
+        self.pool.install(|| {
+            crate::structures::locate(&self.generator, name, x, z, radius.clamp(0, 100), skip)
+        })
+    }
+
     /// Waits on a completion channel; callers never poll or lock the scheduler.
     pub(crate) fn generate(&self, cx: i32, cz: i32) -> Vec<u8> {
         assert!(

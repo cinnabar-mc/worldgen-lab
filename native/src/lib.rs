@@ -137,6 +137,38 @@ pub unsafe extern "C" fn steel_structure_pieces(
     })
 }
 
+/// # Safety
+/// The context must remain alive during the query, `name` must point to `len`
+/// bytes and `skip` to `skip_len` positions of three little endian int32s each.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn steel_locate_structure(
+    handle: *const Arc<Context>,
+    name: *const u8,
+    len: usize,
+    x: i32,
+    z: i32,
+    radius: i32,
+    skip: *const u8,
+    skip_len: usize,
+) -> Buffer {
+    guarded(|| unsafe {
+        let name = std::str::from_utf8(std::slice::from_raw_parts(name, len))
+            .expect("structure name is not UTF-8");
+        let skip = if skip_len == 0 {
+            Vec::new()
+        } else {
+            std::slice::from_raw_parts(skip, skip_len * 12)
+                .chunks_exact(12)
+                .map(|pos| {
+                    let axis = |i: usize| i32::from_le_bytes(pos[i..i + 4].try_into().unwrap());
+                    steel_utils::BlockPos::new(axis(0), axis(4), axis(8))
+                })
+                .collect()
+        };
+        (&*handle).locate_structure(name, x, z, radius, &skip)
+    })
+}
+
 /// Releases one context handle after its final generation call.
 ///
 /// # Safety

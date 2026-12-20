@@ -323,7 +323,7 @@ func TestFillColumnDecodesBlockEntities(t *testing.T) {
 		{Pos: cube.Pos{-1463, 53, -446}, Data: map[string]any{"id": "Barrel", "LootTable": table, "LootTableSeed": int32(28723)}},
 		{Pos: cube.Pos{-1463, 53, -444}, Data: map[string]any{"id": "MobSpawner", "EntityIdentifier": "minecraft:blaze", "Delay": int16(20)}},
 		{Pos: cube.Pos{-1463, 53, -443}, Data: map[string]any{"id": "EndGateway", "ExitPortal": []int32{100, 50, 0}, "Age": int32(0)}},
-		{Pos: cube.Pos{-1463, 53, -442}, Data: map[string]any{"id": "TrialSpawner", "EntityIdentifier": "minecraft:zombie", "IsBaby": byte(1)}},
+		{Pos: cube.Pos{-1463, 53, -442}, Data: map[string]any{"id": "TrialSpawner", "EntityIdentifier": "minecraft:zombie", "IsBaby": byte(1), "normal_config": "minecraft:trial_chamber/small_melee/baby_zombie/normal"}},
 	}
 	if !reflect.DeepEqual(column.BlockEntities, want) {
 		t.Fatalf("decoded block entities = %v, want %v", column.BlockEntities, want)

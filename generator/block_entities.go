@@ -109,7 +109,7 @@ func convertBlockEntity(block string, java map[string]any) (map[string]any, bool
 	if block == "minecraft:trial_spawner" {
 		config, _ := java["normal_config"].(string)
 		mob, ok := trialMobs[path.Base(path.Dir(config))]
-		return map[string]any{"id": "TrialSpawner", "EntityIdentifier": mob.identifier, "IsBaby": mob.baby}, ok
+		return map[string]any{"id": "TrialSpawner", "EntityIdentifier": mob.identifier, "IsBaby": mob.baby, "normal_config": config}, ok
 	}
 	if block == "minecraft:end_gateway" {
 		exit, ok := java["exit_portal"].([3]int32)

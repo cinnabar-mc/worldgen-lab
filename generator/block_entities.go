@@ -3,6 +3,7 @@ package generator
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"path"
 	"strings"
 
@@ -67,7 +68,12 @@ func lootTable(java string) string {
 
 // readBlockEntities adds the block entities that structures and features place.
 // Containers carry the name of their loot table and its seed instead of rolled items.
+// They extend the data that the block's state already gave the column.
 func (r *wireReader) readBlockEntities(pos world.ChunkPos, column *chunk.Column) error {
+	fromState := make(map[cube.Pos]map[string]any, len(column.BlockEntities))
+	for _, b := range column.BlockEntities {
+		fromState[b.Pos] = b.Data
+	}
 	for range r.u16() {
 		local := r.take(2)
 		y := int(int16(r.u16()))
@@ -84,6 +90,10 @@ func (r *wireReader) readBlockEntities(pos world.ChunkPos, column *chunk.Column)
 		}
 		if data, ok := convertBlockEntity(block, java); ok {
 			at := cube.Pos{int(pos[0])*16 + int(local[0]), y, int(pos[1])*16 + int(local[1])}
+			if existing, ok := fromState[at]; ok {
+				maps.Copy(existing, data)
+				continue
+			}
 			column.BlockEntities = append(column.BlockEntities, chunk.BlockEntity{Pos: at, Data: data})
 		}
 	}
@@ -92,13 +102,20 @@ func (r *wireReader) readBlockEntities(pos world.ChunkPos, column *chunk.Column)
 
 func convertBlockEntity(block string, java map[string]any) (map[string]any, bool) {
 	if id, ok := lootContainers[block]; ok {
-		table, _ := java["LootTable"].(string)
-		if table == "" {
-			return nil, false
-		}
 		data := map[string]any{"id": id}
-		convertLoot(java, data)
-		return data, true
+		if sherds := potSherds(java); sherds != nil {
+			data["sherds"] = sherds
+		}
+		if table, _ := java["LootTable"].(string); table != "" {
+			convertLoot(java, data)
+		}
+		return data, len(data) > 1
+	}
+	if strings.HasSuffix(block, "_banner") {
+		return convertBanner(java)
+	}
+	if strings.HasSuffix(block, "_sign") {
+		return map[string]any{"id": "Sign", "FrontText": signText(java, "front_text"), "BackText": signText(java, "back_text")}, true
 	}
 	if block == "minecraft:spawner" {
 		spawn, _ := java["SpawnData"].(map[string]any)
@@ -110,6 +127,12 @@ func convertBlockEntity(block string, java map[string]any) (map[string]any, bool
 		config, _ := java["normal_config"].(string)
 		mob, ok := trialMobs[path.Base(path.Dir(config))]
 		return map[string]any{"id": "TrialSpawner", "EntityIdentifier": mob.identifier, "IsBaby": mob.baby, "normal_config": config}, ok
+	}
+	if block == "minecraft:bee_nest" {
+		return convertBees(java)
+	}
+	if block == "minecraft:brewing_stand" {
+		return convertBrewingStand(java)
 	}
 	if block == "minecraft:end_gateway" {
 		exit, ok := java["exit_portal"].([3]int32)

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -242,6 +243,7 @@ func fillColumn(pos world.ChunkPos, column *chunk.Column, t *translator, data []
 		return 0, errors.New("invalid Steel chunk header")
 	}
 	var fallback uint64
+	filled := &chunk.Column{Chunk: c}
 	for section := range sections {
 		count := int(r.u16())
 		if count < 1 || count > 4096 {
@@ -300,6 +302,10 @@ func fillColumn(pos world.ChunkPos, column *chunk.Column, t *translator, data []
 				if state.fallback {
 					fallback++
 				}
+				if state.blockEntity != nil && section < len(c.Sub()) {
+					at := cube.Pos{int(pos[0])*16 + int(x), floor + section*16 + int(y), int(pos[1])*16 + int(z)}
+					filled.BlockEntities = append(filled.BlockEntities, chunk.BlockEntity{Pos: at, Data: maps.Clone(state.blockEntity)})
+				}
 			}
 		}
 		if section < len(c.Sub()) {
@@ -329,7 +335,6 @@ func fillColumn(pos world.ChunkPos, column *chunk.Column, t *translator, data []
 			c.SetBiomeSection(int16(floor+section*16), cells)
 		}
 	}
-	filled := &chunk.Column{Chunk: c}
 	if format == "SWG6" {
 		if err := r.readBlockEntities(pos, filled); err != nil {
 			return 0, err

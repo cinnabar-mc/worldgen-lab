@@ -47,6 +47,7 @@ type translatedState struct {
 	id          uint32
 	waterlogged bool
 	fallback    bool
+	blockEntity map[string]any
 }
 
 // translator resolves mappings for the particular registry belonging to a target chunk.
@@ -81,15 +82,24 @@ func newTranslator(registry chunk.BlockRegistry, table *mappingTable, log *slog.
 	return t, nil
 }
 
-// lookup matches a Java key to a Bedrock state using the registry's exact property types.
+// lookup matches a Java key to a Bedrock runtime ID.
 func (t *translator) lookup(java string) (uint32, bool) {
-	state, ok := t.table.Blocks[java]
+	name, props, ok := t.state(java)
 	if !ok {
 		return 0, false
 	}
+	return t.registry.StateToRuntimeID(name, props)
+}
+
+// state matches a Java key to a Bedrock state using the registry's exact property types.
+func (t *translator) state(java string) (string, map[string]any, bool) {
+	state, ok := t.table.Blocks[java]
+	if !ok {
+		return "", nil, false
+	}
 	prototype, exists := t.prototypes[state.Name]
 	if !exists {
-		return 0, false
+		return "", nil, false
 	}
 	props := make(map[string]any, len(state.States))
 	for key, value := range state.States {
@@ -97,7 +107,7 @@ func (t *translator) lookup(java string) (uint32, bool) {
 			switch prototype[key].(type) {
 			case bool:
 				if number != 0 && number != 1 {
-					return 0, false
+					return "", nil, false
 				}
 				value = number == 1
 			case uint8:
@@ -105,7 +115,7 @@ func (t *translator) lookup(java string) (uint32, bool) {
 			case int32:
 				value = int32(number)
 			default:
-				return 0, false
+				return "", nil, false
 			}
 		}
 		props[key] = value
@@ -118,7 +128,7 @@ func (t *translator) lookup(java string) (uint32, bool) {
 			}
 		}
 	}
-	return t.registry.StateToRuntimeID(state.Name, props)
+	return state.Name, props, true
 }
 
 // translate caches one lookup per Java palette state and logs each fallback once.
@@ -136,7 +146,7 @@ func (t *translator) translate(java, defaultState string, solid bool) translated
 			}
 		}
 	}
-	state := translatedState{id: id, waterlogged: strings.Contains(java, "waterlogged=true"), fallback: !exact}
+	state := translatedState{id: id, waterlogged: strings.Contains(java, "waterlogged=true"), fallback: !exact, blockEntity: t.stateBlockEntity(java)}
 	actual, loaded := t.states.LoadOrStore(java, state)
 	if !loaded && !exact {
 		t.unmapped.Add(1)

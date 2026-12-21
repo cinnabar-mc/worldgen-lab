@@ -77,7 +77,7 @@ The `player` pattern simulates a player's view disc moving through fresh terrain
 
 ## Limits
 
-Overworld only (Y −64 to 319). No block entities, loot or mobs.
+Set `Config.Dimension` for the Nether or the End; the default is the overworld. Structure mobs, mob spawners, trial spawners, end gateways and the loot tables of structure containers are exported. Other block entities are not, and loot is left for the server to roll.
 
 ## Licence
 

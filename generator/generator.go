@@ -1,4 +1,4 @@
-// Package generator serves SteelMC's Java overworld terrain through Dragonfly.
+// Package generator serves SteelMC's Java terrain through Dragonfly.
 package generator
 
 import (
@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -18,10 +19,11 @@ import (
 	"github.com/df-mc/dragonfly/server/world/chunk"
 )
 
-// Generator is a concurrent, overworld-only Dragonfly generator. Call Close after the world stops.
+// Generator is a concurrent Dragonfly generator for one dimension. Call Close after the world stops.
 type Generator struct {
 	mu                                                       sync.RWMutex
 	native                                                   *nativeContext
+	dim                                                      world.Dimension
 	table                                                    *mappingTable
 	log                                                      *slog.Logger
 	translators                                              sync.Map
@@ -42,6 +44,8 @@ type Stats struct {
 
 // Config bounds native generation for each seed.
 type Config struct {
+	// Dimension is the dimension to generate. Nil is the overworld.
+	Dimension world.Dimension
 	// Workers is the Rayon thread count. Zero uses available cores minus one (minimum one).
 	Workers int
 	// CacheChunks bounds deterministic-mode encoded outputs. Zero uses 256; two prefetched regions are retained separately.
@@ -83,11 +87,18 @@ func (config Config) New(ctx context.Context, seed int64, log *slog.Logger) (*Ge
 	if err != nil {
 		return nil, fmt.Errorf("load mappings: %w", err)
 	}
-	native, err := openNative(seed, config.Workers, config.CacheChunks, config.Deterministic)
+	if config.Dimension == nil {
+		config.Dimension = world.Overworld
+	}
+	id, ok := nativeDimensions[config.Dimension]
+	if !ok {
+		return nil, fmt.Errorf("unsupported dimension %v", config.Dimension)
+	}
+	native, err := openNative(id, seed, config.Workers, config.CacheChunks, config.Deterministic)
 	if err != nil {
 		return nil, fmt.Errorf("open Steel context: %w", err)
 	}
-	return &Generator{native: native, table: table, log: log}, nil
+	return &Generator{native: native, dim: config.Dimension, table: table, log: log}, nil
 }
 
 // Close waits for in-flight calls, then releases this generator's native handle. It is idempotent.
@@ -113,13 +124,24 @@ func (g *Generator) GenerateChunk(pos world.ChunkPos, c *chunk.Chunk) {
 	}
 }
 
-// Generate fills one overworld chunk and returns errors to tools that can handle them.
+func (g *Generator) GenerateColumn(pos world.ChunkPos, column *chunk.Column) {
+	if err := g.generateColumn(context.Background(), pos, column); err != nil {
+		panic(fmt.Errorf("generate Steel column %v: %w", pos, err))
+	}
+}
+
+// Generate fills one chunk and returns errors to tools that can handle them.
 func (g *Generator) Generate(ctx context.Context, pos world.ChunkPos, c *chunk.Chunk) error {
+	return g.generateColumn(ctx, pos, &chunk.Column{Chunk: c})
+}
+
+func (g *Generator) generateColumn(ctx context.Context, pos world.ChunkPos, column *chunk.Column) error {
+	c := column.Chunk
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if c.Range() != (cube.Range{-64, 319}) {
-		return errors.New("Steel generation requires range -64..319")
+	if c.Range() != g.dim.Range() {
+		return fmt.Errorf("Steel generation of %v requires range %v", g.dim, g.dim.Range())
 	}
 	g.mu.RLock()
 	defer g.mu.RUnlock()
@@ -137,12 +159,12 @@ func (g *Generator) Generate(ctx context.Context, pos world.ChunkPos, c *chunk.C
 	if err = ctx.Err(); err != nil {
 		return err
 	}
-	fallback, err := fillChunk(c, translator, data)
+	fallback, err := fillColumn(pos, column, translator, data)
 	if err != nil {
 		return err
 	}
 	g.chunks.Add(1)
-	g.blocks.Add(16 * 16 * 384)
+	g.blocks.Add(16 * 16 * uint64(c.Range().Height()+1))
 	g.fallbackBlocks.Add(fallback)
 	return nil
 }
@@ -168,10 +190,10 @@ func (g *Generator) translator(registry chunk.BlockRegistry) (*translator, error
 func (g *Generator) DefaultSpawn(world.Dimension) cube.Pos {
 	g.spawnOnce.Do(func() {
 		world.DefaultBlockRegistry.Finalize()
-		c := chunk.New(world.DefaultBlockRegistry, cube.Range{-64, 319})
+		c := chunk.New(world.DefaultBlockRegistry, g.dim.Range())
 		g.GenerateChunk(world.ChunkPos{}, c)
-		y := int16(317)
-		for y > -64 && c.Block(8, y, 8, 0) == c.BlockRegistry().AirRuntimeID() {
+		y := int16(g.dim.Range().Max() - 2)
+		for y > int16(g.dim.Range().Min()) && c.Block(8, y, 8, 0) == c.BlockRegistry().AirRuntimeID() {
 			y--
 		}
 		g.spawn = cube.Pos{8, int(y) + 2, 8}
@@ -213,13 +235,16 @@ func (r *wireReader) u16() uint16 {
 func (r *wireReader) text() string { return string(r.take(int(r.u16()))) }
 
 // fillChunk translates each section palette once, then assigns its block and biome indices.
-func fillChunk(c *chunk.Chunk, t *translator, data []byte) (uint64, error) {
+func fillColumn(pos world.ChunkPos, column *chunk.Column, t *translator, data []byte) (uint64, error) {
+	c := column.Chunk
 	r := wireReader{data: data}
-	if string(r.take(4)) != "SWG1" || int16(r.u16()) != -64 || r.u16() != 24 {
+	format, floor, sections := string(r.take(4)), int(int16(r.u16())), int(r.u16())
+	if format != "SWG1" && format != "SWG6" || floor != c.Range().Min() || sections < len(c.Sub()) {
 		return 0, errors.New("invalid Steel chunk header")
 	}
 	var fallback uint64
-	for section := 0; section < 24; section++ {
+	filled := &chunk.Column{Chunk: c}
+	for section := range sections {
 		count := int(r.u16())
 		if count < 1 || count > 4096 {
 			return 0, errors.New("invalid Steel block palette")
@@ -277,9 +302,15 @@ func fillChunk(c *chunk.Chunk, t *translator, data []byte) (uint64, error) {
 				if state.fallback {
 					fallback++
 				}
+				if state.blockEntity != nil && section < len(c.Sub()) {
+					at := cube.Pos{int(pos[0])*16 + int(x), floor + section*16 + int(y), int(pos[1])*16 + int(z)}
+					filled.BlockEntities = append(filled.BlockEntities, chunk.BlockEntity{Pos: at, Data: maps.Clone(state.blockEntity)})
+				}
 			}
 		}
-		c.SetSubChunk(int16(section), sub)
+		if section < len(c.Sub()) {
+			c.SetSubChunk(int16(section), sub)
+		}
 
 		count = int(r.u16())
 		if count < 1 || count > 64 {
@@ -300,7 +331,17 @@ func fillChunk(c *chunk.Chunk, t *translator, data []byte) (uint64, error) {
 			}
 			cells[i%4][i/16][(i/4)%4] = biomes[index]
 		}
-		c.SetBiomeSection(int16(-64+section*16), cells)
+		if section < len(c.Sub()) {
+			c.SetBiomeSection(int16(floor+section*16), cells)
+		}
+	}
+	if format == "SWG6" {
+		if err := r.readBlockEntities(pos, filled); err != nil {
+			return 0, err
+		}
+		if err := r.readActors(pos, filled); err != nil {
+			return 0, err
+		}
 	}
 	if r.err != nil {
 		return 0, r.err
@@ -308,5 +349,7 @@ func fillChunk(c *chunk.Chunk, t *translator, data []byte) (uint64, error) {
 	if r.offset != len(data) {
 		return 0, errors.New("trailing Steel chunk bytes")
 	}
+	column.BlockEntities = append(column.BlockEntities, filled.BlockEntities...)
+	column.Entities = append(column.Entities, filled.Entities...)
 	return fallback, nil
 }

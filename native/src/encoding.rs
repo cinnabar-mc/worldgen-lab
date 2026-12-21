@@ -1,6 +1,7 @@
 //! Versioned section palettes for the C interface, independent of registry numbering.
 use rustc_hash::FxHashMap as HashMap;
 use std::sync::LazyLock;
+use steel_core::chunk::Chunk;
 use steel_registry::blocks::block_state_ext::BlockStateExt;
 use steel_registry::{REGISTRY, RegistryExt};
 use steel_utils::BlockStateId;
@@ -30,6 +31,12 @@ fn string(out: &mut Vec<u8>, value: &str) {
     out.extend_from_slice(value.as_bytes());
 }
 
+fn bytes(out: &mut Vec<u8>, value: &[u8]) {
+    let len = u32::try_from(value.len()).expect("chunk NBT payload exceeds u32");
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(value);
+}
+
 /// Formats a Java state by name and sorted properties, independently of registry numbering.
 fn state_key(id: BlockStateId) -> String {
     let block = id.get_block();
@@ -51,12 +58,14 @@ fn state_key(id: BlockStateId) -> String {
 }
 
 /// Exports section palettes, x-fastest block indices and 4×4×4 biome indices.
-pub(crate) fn encode(chunk: &steel_core::chunk::Chunk) -> Vec<u8> {
+pub(crate) fn encode(chunk: &Chunk) -> Vec<u8> {
     let mut out = Vec::with_capacity(210_000);
-    out.extend_from_slice(b"SWG1");
-    out.extend_from_slice(&(-64_i16).to_le_bytes());
-    out.extend_from_slice(&24_u16.to_le_bytes());
+    out.extend_from_slice(b"SWG6");
     let sections = chunk.sections();
+    let min_y = i16::try_from(chunk.min_y()).expect("chunk floor");
+    let section_count = u16::try_from(sections.sections.len()).expect("section count");
+    out.extend_from_slice(&min_y.to_le_bytes());
+    out.extend_from_slice(&section_count.to_le_bytes());
     // Y-then-Z-then-X order across the whole chunk, so each section is one contiguous slice.
     let mut blocks = vec![BlockStateId::default(); sections.sections.len() * 4096];
     let mut column = Vec::new();
@@ -123,6 +132,60 @@ pub(crate) fn encode(chunk: &steel_core::chunk::Chunk) -> Vec<u8> {
         for index in indices {
             out.extend_from_slice(&index.to_le_bytes());
         }
+    }
+    let mut block_entities = chunk
+        .get_block_entities()
+        .into_iter()
+        .filter_map(|entity| {
+            let data = entity.save_custom_only();
+            if data.is_empty() {
+                return None;
+            }
+            let pos = entity.get_block_pos().0;
+            Some((
+                (
+                    pos.x.rem_euclid(16) as u8,
+                    pos.z.rem_euclid(16) as u8,
+                    pos.y as i16,
+                ),
+                entity.get_block_state().get_block().key.to_string(),
+                data,
+            ))
+        })
+        .collect::<Vec<_>>();
+    block_entities.sort_unstable_by_key(|(pos, ..)| *pos);
+    out.extend_from_slice(
+        &u16::try_from(block_entities.len())
+            .expect("block entity count")
+            .to_le_bytes(),
+    );
+    for ((x, z, y), block, data) in block_entities {
+        out.extend_from_slice(&[x, z]);
+        out.extend_from_slice(&y.to_le_bytes());
+        string(&mut out, &block);
+        let mut payload = Vec::new();
+        data.write(&mut payload);
+        bytes(&mut out, &payload);
+    }
+    let mut actors = chunk.structure_actors();
+    actors.sort_by(|a, b| {
+        (a.position.x.total_cmp(&b.position.x))
+            .then(a.position.z.total_cmp(&b.position.z))
+            .then(a.position.y.total_cmp(&b.position.y))
+            .then_with(|| a.entity_type.key.cmp(&b.entity_type.key))
+    });
+    out.extend_from_slice(
+        &u16::try_from(actors.len())
+            .expect("structure actor count")
+            .to_le_bytes(),
+    );
+    for actor in actors {
+        string(&mut out, &actor.entity_type.key.to_string());
+        for coordinate in [actor.position.x, actor.position.y, actor.position.z] {
+            out.extend_from_slice(&coordinate.to_le_bytes());
+        }
+        out.extend_from_slice(&actor.yaw.to_le_bytes());
+        bytes(&mut out, &actor.nbt);
     }
     out
 }

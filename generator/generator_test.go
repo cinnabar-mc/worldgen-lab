@@ -36,11 +36,11 @@ func testGenerator(t testing.TB, seed int64) *Generator {
 // testChunk allocates a chunk with Dragonfly's actual overworld bounds and registry.
 func testChunk() *chunk.Chunk { return chunk.New(world.DefaultBlockRegistry, cube.Range{-64, 319}) }
 
-// chunkHash covers all block layers and biomes, including negative world heights.
+// chunkHash covers all block layers and biomes at every height of the chunk.
 func chunkHash(c *chunk.Chunk) [32]byte {
 	h := sha256.New()
 	var word [4]byte
-	for y := int16(-64); y < 320; y++ {
+	for y := int16(c.Range().Min()); int(y) <= c.Range().Max(); y++ {
 		for z := uint8(0); z < 16; z++ {
 			for x := uint8(0); x < 16; x++ {
 				for _, v := range []uint32{c.Block(x, y, z, 0), c.Block(x, y, z, 1), c.Biome(x, y, z)} {
@@ -72,7 +72,7 @@ func TestTerrain(t *testing.T) {
 			hashes[i] = chunkHash(c)
 			var solid, air, other int
 			biomes := map[uint32]bool{}
-			for y := int16(-64); y < 320; y++ {
+			for y := int16(c.Range().Min()); int(y) <= c.Range().Max(); y++ {
 				for z := uint8(0); z < 16; z++ {
 					for x := uint8(0); x < 16; x++ {
 						name, _, _ := c.BlockRegistry().RuntimeIDToState(c.Block(x, y, z, 0))

@@ -4,14 +4,18 @@ import (
 	"encoding/binary"
 	"io"
 	"log/slog"
+	"math"
 	"math/rand/v2"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/df-mc/dragonfly/server/block/cube"
 	"github.com/df-mc/dragonfly/server/world"
 	"github.com/df-mc/dragonfly/server/world/chunk"
+	"github.com/sandertv/gophertunnel/minecraft/nbt"
 )
 
 // biomeSection describes one section of a prepared native bridge stream.
@@ -266,4 +270,148 @@ func benchmarkFillChunk(b *testing.B, tr *translator, data []byte) {
 		}
 	}
 	b.ReportMetric(float64(len(chunk.EncodeBiomes(c, chunk.NetworkEncoding))), "biome-B/column")
+}
+
+func fillChunk(c *chunk.Chunk, t *translator, data []byte) (uint64, error) {
+	return fillColumn(world.ChunkPos{}, &chunk.Column{Chunk: c}, t, data)
+}
+
+func appendCompound(t *testing.T, data []byte, java map[string]any) []byte {
+	payload, err := nbt.MarshalEncoding(java, nbt.BigEndian)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = binary.LittleEndian.AppendUint32(data, uint32(len(payload)-3))
+	return append(data, payload[3:]...)
+}
+
+func TestFillColumnDecodesBlockEntities(t *testing.T) {
+	data, _ := biomeColumnData(conversionSections("uniform"))
+	data[3] = '6'
+	loot := map[string]any{"LootTable": "minecraft:chests/shipwreck_supply", "LootTableSeed": int64(28723)}
+	entities := []struct {
+		block string
+		java  map[string]any
+	}{
+		{"minecraft:chest", loot},
+		{"minecraft:vault", loot},
+		{"minecraft:barrel", loot},
+		{"minecraft:chest", map[string]any{"Items": []any{}}},
+		{"minecraft:spawner", map[string]any{"SpawnData": map[string]any{"entity": map[string]any{"id": "minecraft:blaze"}}}},
+		{"minecraft:end_gateway", map[string]any{"exit_portal": [3]int32{100, 50, 0}, "ExactTeleport": byte(1)}},
+		{"minecraft:trial_spawner", map[string]any{"normal_config": "minecraft:trial_chamber/small_melee/baby_zombie/normal"}},
+	}
+	data = binary.LittleEndian.AppendUint16(data, uint16(len(entities)))
+	for i, e := range entities {
+		data = append(data, 9, byte(i))
+		data = binary.LittleEndian.AppendUint16(data, 53)
+		data = binary.LittleEndian.AppendUint16(data, uint16(len(e.block)))
+		data = append(data, e.block...)
+		data = appendCompound(t, data, e.java)
+	}
+	truncated := data[:len(data)-1]
+	data = binary.LittleEndian.AppendUint16(data, 0)
+	tr := conversionTranslator(t)
+	column := &chunk.Column{Chunk: testChunk()}
+	pos := world.ChunkPos{-92, -28}
+	if _, err := fillColumn(pos, column, tr, data); err != nil {
+		t.Fatal(err)
+	}
+	const table = "loot_tables/chests/shipwrecksupply.json"
+	want := []chunk.BlockEntity{
+		{Pos: cube.Pos{-1463, 53, -448}, Data: map[string]any{"id": "Chest", "LootTable": table, "LootTableSeed": int32(28723)}},
+		{Pos: cube.Pos{-1463, 53, -446}, Data: map[string]any{"id": "Barrel", "LootTable": table, "LootTableSeed": int32(28723)}},
+		{Pos: cube.Pos{-1463, 53, -444}, Data: map[string]any{"id": "MobSpawner", "EntityIdentifier": "minecraft:blaze", "Delay": int16(20)}},
+		{Pos: cube.Pos{-1463, 53, -443}, Data: map[string]any{"id": "EndGateway", "ExitPortal": []int32{100, 50, 0}, "Age": int32(0)}},
+		{Pos: cube.Pos{-1463, 53, -442}, Data: map[string]any{"id": "TrialSpawner", "EntityIdentifier": "minecraft:zombie", "IsBaby": byte(1), "normal_config": "minecraft:trial_chamber/small_melee/baby_zombie/normal"}},
+	}
+	if !reflect.DeepEqual(column.BlockEntities, want) {
+		t.Fatalf("decoded block entities = %v, want %v", column.BlockEntities, want)
+	}
+	if _, err := fillColumn(pos, &chunk.Column{Chunk: testChunk()}, tr, truncated); err == nil {
+		t.Error("accepted a truncated block entity")
+	}
+}
+
+func TestFillColumnDecodesStructureActors(t *testing.T) {
+	data, _ := biomeColumnData(conversionSections("uniform"))
+	data[3] = '6'
+	data = binary.LittleEndian.AppendUint16(data, 0)
+	data = binary.LittleEndian.AppendUint16(data, 8)
+	actor := func(name string, x, y, z float64, yaw float32, java map[string]any) {
+		data = binary.LittleEndian.AppendUint16(data, uint16(len(name)))
+		data = append(data, name...)
+		for _, v := range [...]float64{x, y, z} {
+			data = binary.LittleEndian.AppendUint64(data, math.Float64bits(v))
+		}
+		data = binary.LittleEndian.AppendUint32(data, math.Float32bits(yaw))
+		data = appendCompound(t, data, java)
+	}
+	actor("minecraft:villager", -16.5, 75, 64.5, 90, map[string]any{
+		"Age":          int32(-21359),
+		"VillagerData": map[string]any{"level": int32(1), "profession": "minecraft:nitwit", "type": "minecraft:taiga"},
+	})
+	actor("minecraft:zombie_villager", -17, 75, 65, 0, map[string]any{
+		"VillagerData": map[string]any{"level": int32(1), "profession": "minecraft:cleric", "type": "minecraft:plains"},
+	})
+	actor("minecraft:cushion", -17, 75, 65, 0, map[string]any{"color": "red"})
+	actor("minecraft:cat", -17, 75, 65, 0, map[string]any{"variant": "minecraft:all_black"})
+	actor("minecraft:horse", -17, 75, 65, 0, map[string]any{"Variant": int32(773)})
+	actor("minecraft:chest_minecart", -17, 75.5, 65, 0, map[string]any{
+		"LootTable": "minecraft:chests/abandoned_mineshaft", "LootTableSeed": int64(-5),
+	})
+	actor("minecraft:piglin", -17, 75, 65, 0, map[string]any{
+		"equipment": map[string]any{"mainhand": map[string]any{"id": "minecraft:crossbow", "count": int32(1)}},
+	})
+	actor("minecraft:item_frame", -16.5, 75.5, 64.97, 0, map[string]any{
+		"Facing": byte(2), "Item": map[string]any{"id": "minecraft:elytra"},
+	})
+
+	tr := conversionTranslator(t)
+	pos := world.ChunkPos{-2, 4}
+	column := &chunk.Column{Chunk: testChunk()}
+	if _, err := fillColumn(pos, column, tr, data); err != nil {
+		t.Fatal(err)
+	}
+	want := []map[string]any{
+		{"identifier": "minecraft:villager_v2", "Variant": int32(14), "MarkVariant": int32(6), "Age": int32(-21359), "IsBaby": byte(1), "Persistent": byte(1)},
+		{"identifier": "minecraft:zombie_villager_v2", "Variant": int32(7), "MarkVariant": int32(0)},
+		{"identifier": "minecraft:cat", "Variant": int32(9)},
+		{"identifier": "minecraft:horse", "Variant": int32(5), "MarkVariant": int32(3)},
+		{"identifier": "minecraft:chest_minecart", "LootTable": "loot_tables/chests/abandoned_mineshaft.json", "LootTableSeed": int32(-5)},
+		{"identifier": "minecraft:piglin"},
+	}
+	if len(column.Entities) != len(want) {
+		t.Fatalf("decoded actors = %v", column.Entities)
+	}
+	for i, fields := range want {
+		for key, value := range fields {
+			if got := column.Entities[i].Data[key]; got != value {
+				t.Errorf("actor %d: %s = %v, want %v", i, key, got, value)
+			}
+		}
+	}
+	hand, _ := column.Entities[5].Data["Mainhand"].([]any)
+	if len(hand) != 1 || hand[0].(map[string]any)["Name"] != "minecraft:crossbow" {
+		t.Errorf("piglin holds %v", hand)
+	}
+	if len(column.BlockEntities) != 1 || column.BlockEntities[0].Pos != (cube.Pos{-17, 75, 64}) {
+		t.Fatalf("decoded item frames = %v", column.BlockEntities)
+	}
+	if item, _ := column.BlockEntities[0].Data["Item"].(map[string]any); item["Name"] != "minecraft:elytra" {
+		t.Errorf("item frame holds %v", item)
+	}
+	villager := column.Entities[0].Data
+	if !slices.Equal(villager["Pos"].([]float32), []float32{-16.5, 75, 64.5}) || villager["Yaw"] != float32(90) {
+		t.Errorf("villager placed at %v facing %v", villager["Pos"], villager["Yaw"])
+	}
+	if _, baby := column.Entities[1].Data["IsBaby"]; baby {
+		t.Error("adult zombie villager decoded as a baby")
+	}
+	if _, err := fillColumn(pos, &chunk.Column{Chunk: testChunk()}, tr, data[:len(data)-1]); err == nil {
+		t.Error("accepted truncated structure actors")
+	}
+	if _, err := fillColumn(world.ChunkPos{-1, 4}, &chunk.Column{Chunk: testChunk()}, tr, data); err == nil {
+		t.Error("accepted structure actors outside the chunk")
+	}
 }

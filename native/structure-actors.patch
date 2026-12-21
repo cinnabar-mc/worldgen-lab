@@ -1,0 +1,204 @@
+diff --git a/steel-core/src/chunk/data.rs b/steel-core/src/chunk/data.rs
+index 6780cf4bb24bedf2aa862be5102c785296d4f759..3b01f1b83c97876f6737a68eb786952e88490073 100644
+--- a/steel-core/src/chunk/data.rs
++++ b/steel-core/src/chunk/data.rs
+@@ -7,0 +8 @@ use std::sync::{
++use glam::DVec3;
+@@ -12,0 +14 @@ use steel_registry::{
++    entity_type::EntityTypeRef,
+@@ -72,0 +75,13 @@ impl fmt::Debug for TransientGenerationState {
++/// An entity placed by a structure, independent of whether Steel implements its type.
++#[derive(Debug)]
++pub struct StructureActor {
++    /// The type of the entity.
++    pub entity_type: EntityTypeRef,
++    /// The position of the entity.
++    pub position: DVec3,
++    /// The yaw of the entity in degrees.
++    pub yaw: f32,
++    /// The unnamed NBT compound payload of the entity.
++    pub nbt: Vec<u8>,
++}
++
+@@ -94,0 +110 @@ pub struct Chunk {
++    structure_actors: SyncMutex<Vec<Arc<StructureActor>>>,
+@@ -137,0 +154 @@ impl Chunk {
++            structure_actors: SyncMutex::new(Vec::new()),
+@@ -196,0 +214 @@ impl Chunk {
++            structure_actors: SyncMutex::new(Vec::new()),
+@@ -219,0 +238,9 @@ impl Chunk {
++    pub(crate) fn record_structure_actor(&self, actor: StructureActor) {
++        self.structure_actors.lock().push(Arc::new(actor));
++    }
++
++    /// Returns the entities that structures placed in this chunk.
++    pub fn structure_actors(&self) -> Vec<Arc<StructureActor>> {
++        self.structure_actors.lock().clone()
++    }
++
+diff --git a/steel-core/src/chunk/mod.rs b/steel-core/src/chunk/mod.rs
+index 1875fd67e920237486e8409260cf62c62b394a55..ccb60735df2b7f2b76d5ca63a622cc5a6f66cead 100644
+--- a/steel-core/src/chunk/mod.rs
++++ b/steel-core/src/chunk/mod.rs
+@@ -33 +33 @@ pub mod status;
+-pub use data::Chunk;
++pub use data::{Chunk, StructureActor};
+diff --git a/steel-core/src/worldgen/region.rs b/steel-core/src/worldgen/region.rs
+index fabd704757cc2a8e9de296a116cfc9c8b529df19..2346cd0ce9560d737354d1b272d948252f1fb0b8 100644
+--- a/steel-core/src/worldgen/region.rs
++++ b/steel-core/src/worldgen/region.rs
+@@ -12,0 +13 @@ use std::{
++use glam::DVec3;
+@@ -20 +21 @@ use steel_registry::{
+-    blocks::shapes::SupportType, fluid::FluidRef, vanilla_blocks,
++    blocks::shapes::SupportType, entity_type::EntityTypeRef, fluid::FluidRef, vanilla_blocks,
+@@ -32 +33 @@ use crate::chunk::{
+-    Chunk,
++    Chunk, StructureActor,
+@@ -652,0 +654,23 @@ impl<'a> WorldGenRegion<'a> {
++    pub(crate) fn record_structure_actor(
++        &self,
++        entity_type: EntityTypeRef,
++        position: DVec3,
++        yaw: f32,
++        nbt: &NbtCompound,
++    ) {
++        let (chunk_x, chunk_z, status) =
++            self.dependency_chunk_for_pos(BlockPos::from(position), "record structure actor");
++        self.with_cached_chunk(chunk_x, chunk_z, status, |chunk| {
++            if chunk.access_mode.allows_writes() {
++                let mut bytes = Vec::new();
++                nbt.write(&mut bytes);
++                chunk.chunk.record_structure_actor(StructureActor {
++                    entity_type,
++                    position,
++                    yaw,
++                    nbt: bytes,
++                });
++            }
++        });
++    }
++
+diff --git a/steel-core/src/worldgen/structure/piece_placer/mineshaft.rs b/steel-core/src/worldgen/structure/piece_placer/mineshaft.rs
+index a707563416c6a49dc6fd63a042d09cb90861ef83..c71fe95897de35d9898cb71981272f575af1bb33 100644
+--- a/steel-core/src/worldgen/structure/piece_placer/mineshaft.rs
++++ b/steel-core/src/worldgen/structure/piece_placer/mineshaft.rs
+@@ -3,0 +4 @@ use glam::DVec3;
++use simdnbt::owned::NbtCompound;
+@@ -604,0 +606,13 @@ impl MineshaftPlacer<'_, '_> {
++        let mut nbt = NbtCompound::new();
++        nbt.insert("LootTable", ABANDONED_MINESHAFT_LOOT.to_string());
++        nbt.insert("LootTableSeed", loot_seed);
++        self.region.record_structure_actor(
++            &vanilla_entities::CHEST_MINECART,
++            DVec3::new(
++                f64::from(pos.x()) + 0.5,
++                f64::from(pos.y()) + 0.5,
++                f64::from(pos.z()) + 0.5,
++            ),
++            0.0,
++            &nbt,
++        );
+diff --git a/steel-core/src/worldgen/structure/piece_placer/ocean_monument/helpers.rs b/steel-core/src/worldgen/structure/piece_placer/ocean_monument/helpers.rs
+index 258a73667fb5cd77539f185736018c855dc54a76..142fd514e55812a52670d75abbcbc47f2314af93 100644
+--- a/steel-core/src/worldgen/structure/piece_placer/ocean_monument/helpers.rs
++++ b/steel-core/src/worldgen/structure/piece_placer/ocean_monument/helpers.rs
+@@ -0,0 +1,2 @@
++use simdnbt::owned::NbtCompound;
++
+@@ -178,0 +181,10 @@ pub(super) fn spawn_elder(placer: &mut ScatteredFeaturePlacer<'_, '_>, x: i32, y
++    let entity_pos = DVec3::new(
++        f64::from(pos.x()) + 0.5,
++        f64::from(pos.y()),
++        f64::from(pos.z()) + 0.5,
++    );
++    placer.record_structure_actor(
++        &vanilla_entities::ELDER_GUARDIAN,
++        entity_pos,
++        &NbtCompound::new(),
++    );
+diff --git a/steel-core/src/worldgen/structure/piece_placer/scattered_feature.rs b/steel-core/src/worldgen/structure/piece_placer/scattered_feature.rs
+index f51fdfdc2b6e6784835e71e1adb3c871a83e645a..915fa41039c130a8a8975561709d4def7f3ab88b 100644
+--- a/steel-core/src/worldgen/structure/piece_placer/scattered_feature.rs
++++ b/steel-core/src/worldgen/structure/piece_placer/scattered_feature.rs
+@@ -3 +3,2 @@ use std::sync::Weak;
+-use glam::IVec3;
++use glam::{DVec3, IVec3};
++use simdnbt::owned::NbtCompound;
+@@ -5,0 +7 @@ use steel_registry::blocks::properties::BlockStateProperties;
++use steel_registry::entity_type::EntityTypeRef;
+@@ -317,0 +320,10 @@ impl<'a, 'world> ScatteredFeaturePlacer<'a, 'world> {
++    pub(super) fn record_structure_actor(
++        &self,
++        entity_type: EntityTypeRef,
++        position: DVec3,
++        nbt: &NbtCompound,
++    ) {
++        self.region
++            .record_structure_actor(entity_type, position, 0.0, nbt);
++    }
++
+diff --git a/steel-core/src/worldgen/structure/piece_placer/swamp_hut.rs b/steel-core/src/worldgen/structure/piece_placer/swamp_hut.rs
+index 240f5dd0f041a5398ab1cf6ba260699188f51f95..08a1363a103e79b3e360466efa5207a0c8405283 100644
+--- a/steel-core/src/worldgen/structure/piece_placer/swamp_hut.rs
++++ b/steel-core/src/worldgen/structure/piece_placer/swamp_hut.rs
+@@ -1,0 +2 @@ use glam::DVec3;
++use simdnbt::owned::NbtCompound;
+@@ -101,0 +103,10 @@ fn spawn_swamp_hut_mob(
++    let entity_pos = DVec3::new(
++        f64::from(pos.x()) + 0.5,
++        f64::from(pos.y()),
++        f64::from(pos.z()) + 0.5,
++    );
++    let mut nbt = NbtCompound::new();
++    if entity_type.key == vanilla_entities::CAT.key {
++        nbt.insert("variant", "minecraft:all_black");
++    }
++    placer.record_structure_actor(entity_type, entity_pos, &nbt);
+diff --git a/steel-core/src/worldgen/structure/piece_placer/template_piece.rs b/steel-core/src/worldgen/structure/piece_placer/template_piece.rs
+index 4b5542bec6f48ecc996697a44336c21579f8e4f2..b73d6f7fe6c7e019beff9e97591dd5ee06faa2be 100644
+--- a/steel-core/src/worldgen/structure/piece_placer/template_piece.rs
++++ b/steel-core/src/worldgen/structure/piece_placer/template_piece.rs
+@@ -395,0 +396,6 @@ impl StructurePiecePlacer {
++        region.record_structure_actor(
++            &vanilla_entities::DROWNED,
++            entity_pos,
++            0.0,
++            &NbtCompound::new(),
++        );
+@@ -507,0 +514,6 @@ impl StructurePiecePlacer {
++        region.record_structure_actor(
++            &vanilla_entities::SHULKER,
++            entity_pos,
++            0.0,
++            &NbtCompound::new(),
++        );
+@@ -523,0 +536,15 @@ impl StructurePiecePlacer {
++        let mut nbt = NbtCompound::new();
++        nbt.insert("Facing", direction as i8);
++        let mut item = NbtCompound::new();
++        item.insert("id", "minecraft:elytra");
++        nbt.insert("Item", item);
++        region.record_structure_actor(
++            &vanilla_entities::ITEM_FRAME,
++            DVec3::new(
++                f64::from(pos.x()) + 0.5,
++                f64::from(pos.y()) + 0.5,
++                f64::from(pos.z()) + 0.5,
++            ),
++            0.0,
++            &nbt,
++        );
+@@ -609,0 +637,6 @@ impl StructurePiecePlacer {
++        region.record_structure_actor(
++            entity_type,
++            entity_pos + DVec3::new(0.5, 0.0, 0.5),
++            0.0,
++            &NbtCompound::new(),
++        );
+diff --git a/steel-core/src/worldgen/template/placement.rs b/steel-core/src/worldgen/template/placement.rs
+index 9c1f18808b917aab26e554bd5eb75e7fbeeafbd1..bdff335f254ffbe5c27746253b8003782f8c90e1 100644
+--- a/steel-core/src/worldgen/template/placement.rs
++++ b/steel-core/src/worldgen/template/placement.rs
+@@ -345,0 +346 @@ impl StructureTemplate {
++            region.record_structure_actor(entity.entity_type, pos, rotation.0, &nbt);

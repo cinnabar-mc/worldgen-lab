@@ -12,8 +12,10 @@ use steel_core::chunk::section::{ChunkSection, Sections};
 use steel_core::entity::damage::DamageHistory;
 use steel_core::level_data::{GameTimeSource, WorldGenerationSettings};
 use steel_core::world::{World, WorldConfig, WorldStorageConfig};
-use steel_core::worldgen::generator::context::OverworldGenerator;
-use steel_core::worldgen::{ChunkGenerator, ChunkGeneratorType};
+use steel_core::worldgen::{
+    ChunkGenerator, ChunkGeneratorType, EndGenerator, NetherGenerator, OverworldGenerator,
+};
+use steel_registry::dimension_type::DimensionTypeRef;
 use steel_registry::vanilla_dimension_types;
 use steel_utils::types::{Difficulty, GameType};
 use steel_utils::{BlockPos, Identifier};
@@ -29,6 +31,26 @@ static RUNTIME: LazyLock<Arc<Runtime>> = LazyLock::new(|| {
             .expect("runtime"),
     )
 });
+
+/// The vanilla dimension that a context generates.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Dimension {
+    Overworld,
+    Nether,
+    End,
+}
+
+impl Dimension {
+    /// Returns the dimension that the C interface numbers as `id`.
+    pub(crate) fn from_id(id: u8) -> Self {
+        match id {
+            0 => Self::Overworld,
+            1 => Self::Nether,
+            2 => Self::End,
+            _ => panic!("unknown dimension {id}"),
+        }
+    }
+}
 
 /// A bounded request queue and one per-seed host; generation itself runs on Rayon.
 pub struct Context {
@@ -51,7 +73,13 @@ pub(crate) struct Job {
 
 impl Context {
     /// Starts a streaming host, or a fixed-region host when `deterministic`, and waits for it.
-    pub(crate) fn new(seed: i64, workers: usize, cache_chunks: usize, deterministic: bool) -> Self {
+    pub(crate) fn new(
+        dimension: Dimension,
+        seed: i64,
+        workers: usize,
+        cache_chunks: usize,
+        deterministic: bool,
+    ) -> Self {
         let (jobs, receiver) = queue::channel(workers * 2);
         let (ready, initialized) = mpsc::sync_channel(1);
         let host = std::thread::Builder::new()
@@ -64,7 +92,7 @@ impl Context {
                         .build()
                         .expect("generation pool"),
                 );
-                let generator = pool.install(|| create_generator(seed, &pool));
+                let generator = pool.install(|| create_generator(dimension, seed, &pool));
                 let damage_history = Arc::new(DamageHistory::default());
                 if ready.send((generator.clone(), pool.clone())).is_err() {
                     return;
@@ -131,6 +159,26 @@ impl Context {
                 }
             }
             starts
+        })
+    }
+
+    pub(crate) fn structure_pieces(&self, name: &str, cx: i32, cz: i32) -> Vec<u8> {
+        assert!(cx.abs_diff(0) <= 1_800_000 && cz.abs_diff(0) <= 1_800_000);
+        self.pool
+            .install(|| crate::structures::pieces(&self.generator, name, cx, cz))
+    }
+
+    pub(crate) fn locate_structure(
+        &self,
+        name: &str,
+        x: i32,
+        z: i32,
+        radius: i32,
+        skip: &[BlockPos],
+    ) -> Vec<u8> {
+        assert!(x.abs_diff(0) <= 29_000_000 && z.abs_diff(0) <= 29_000_000);
+        self.pool.install(|| {
+            crate::structures::locate(&self.generator, name, x, z, radius.clamp(0, 100), skip)
         })
     }
 
@@ -214,15 +262,37 @@ async fn serve(
 }
 
 /// Initializes immutable seeded generator data once for the owning context.
-fn create_generator(seed: i64, pool: &Arc<rayon::ThreadPool>) -> Arc<ChunkGeneratorType> {
+fn create_generator(
+    dimension: Dimension,
+    seed: i64,
+    pool: &Arc<rayon::ThreadPool>,
+) -> Arc<ChunkGeneratorType> {
     init_globals();
     LazyLock::force(&DESCRIPTORS);
-    Arc::new(ChunkGeneratorType::Overworld(OverworldGenerator::new(
-        None,
-        BiomeSourceKind::overworld(seed as u64),
-        seed as u64,
-        pool,
-    )))
+    let seed = seed as u64;
+    Arc::new(match dimension {
+        Dimension::Overworld => {
+            let biomes = BiomeSourceKind::overworld(seed);
+            ChunkGeneratorType::Overworld(OverworldGenerator::new(None, biomes, seed, pool))
+        }
+        Dimension::Nether => {
+            let biomes = BiomeSourceKind::nether(seed);
+            ChunkGeneratorType::Nether(NetherGenerator::new(None, biomes, seed, pool))
+        }
+        Dimension::End => {
+            let biomes = BiomeSourceKind::end(seed);
+            ChunkGeneratorType::End(EndGenerator::new(None, biomes, seed, pool))
+        }
+    })
+}
+
+/// Returns the dimension type and sea level that belong to a generator.
+pub(crate) fn dimension_of(generator: &ChunkGeneratorType) -> (DimensionTypeRef, i32) {
+    match generator {
+        ChunkGeneratorType::Nether(_) => (&vanilla_dimension_types::THE_NETHER, 32),
+        ChunkGeneratorType::End(_) => (&vanilla_dimension_types::THE_END, 0),
+        _ => (&vanilla_dimension_types::OVERWORLD, 63),
+    }
 }
 
 /// Opens a disposable world using the existing immutable, seeded generator.
@@ -232,7 +302,7 @@ pub(crate) async fn open_world(
     damage_history: &Arc<DamageHistory>,
     pool: &Arc<rayon::ThreadPool>,
 ) -> Arc<World> {
-    let dimension = &vanilla_dimension_types::OVERWORLD;
+    let (dimension, sea_level) = dimension_of(&generator);
     let config = WorldConfig {
         damage_history: Arc::clone(damage_history),
         game_time_source: GameTimeSource::Primary,
@@ -240,24 +310,24 @@ pub(crate) async fn open_world(
         level_data_path: None,
         generator,
         generation_settings: WorldGenerationSettings::from_generator_config(
-            Identifier::vanilla_static("overworld"),
+            dimension.key.clone(),
             &toml::Value::Table(Default::default()),
             dimension.key.clone(),
-            -64,
-            384,
+            dimension.min_y,
+            dimension.height,
         ),
         view_distance: 2,
         simulation_distance: 2,
         max_chained_neighbor_updates: 1_000_000,
         compression: None,
         is_flat: false,
-        sea_level: 63,
+        sea_level,
         default_gamemode: GameType::Survival,
         difficulty: Difficulty::Normal,
     };
     World::new_with_config(
         Arc::clone(&RUNTIME),
-        Identifier::vanilla_static("overworld"),
+        dimension.key.clone(),
         dimension,
         seed,
         config,

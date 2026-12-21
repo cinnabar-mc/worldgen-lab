@@ -59,19 +59,13 @@ func (g *Generator) Strongholds() ([]cube.Pos, error) {
 	}
 	result := C.steel_strongholds(g.native.handle)
 	defer C.steel_buffer_free(result)
-	raw := unsafe.Slice((*byte)(unsafe.Pointer(result.data)), int(result.len))
 	if result.failed != 0 {
-		return nil, errors.New(string(raw))
+		return nil, errors.New(string(unsafe.Slice((*byte)(unsafe.Pointer(result.data)), int(result.len))))
 	}
-	if len(raw)%12 != 0 {
-		return nil, errors.New("invalid stronghold coordinates")
-	}
-	starts := make([]cube.Pos, len(raw)/12)
-	for i := range starts {
-		for axis := range starts[i] {
-			starts[i][axis] = int(int32(binary.LittleEndian.Uint32(raw)))
-			raw = raw[4:]
-		}
+	coords := unsafe.Slice((*[3]int32)(unsafe.Pointer(result.data)), int(result.len)/12)
+	starts := make([]cube.Pos, len(coords))
+	for i, c := range coords {
+		starts[i] = cube.Pos{int(c[0]), int(c[1]), int(c[2])}
 	}
 	return starts, nil
 }

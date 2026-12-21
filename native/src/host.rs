@@ -154,7 +154,7 @@ impl Context {
                     .and_then(|s| s.placement_reference_pos())
                 {
                     for coord in [pos.x(), pos.y(), pos.z()] {
-                        starts.extend_from_slice(&coord.to_le_bytes());
+                        starts.extend_from_slice(&coord.to_ne_bytes());
                     }
                 }
             }

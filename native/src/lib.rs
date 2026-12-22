@@ -1,4 +1,5 @@
 //! SteelMC generation exposed through an owned-buffer C interface.
+mod biomes;
 mod encoding;
 mod host;
 mod region;
@@ -167,6 +168,20 @@ pub unsafe extern "C" fn steel_locate_structure(
         };
         (&*handle).locate_structure(name, x, z, radius, &skip)
     })
+}
+
+/// # Safety
+/// The context must remain alive during the query.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn steel_surface_biomes(
+    handle: *const Arc<Context>,
+    x: i32,
+    z: i32,
+    step: i32,
+    width: i32,
+    length: i32,
+) -> Buffer {
+    guarded(|| unsafe { (&*handle).surface_biomes(x, z, step, width, length) })
 }
 
 /// Releases one context handle after its final generation call.

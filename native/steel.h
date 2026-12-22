@@ -11,6 +11,7 @@ SteelBuffer steel_generate_chunk(const SteelContext *context, int32_t cx, int32_
 SteelBuffer steel_strongholds(const SteelContext *context);
 SteelBuffer steel_structure_pieces(const SteelContext *context, const uint8_t *name, size_t len, int32_t cx, int32_t cz);
 SteelBuffer steel_locate_structure(const SteelContext *context, const uint8_t *name, size_t len, int32_t x, int32_t z, int32_t radius, const uint8_t *skip, size_t skip_len);
+SteelBuffer steel_surface_biomes(const SteelContext *context, int32_t x, int32_t z, int32_t step, int32_t width, int32_t length);
 void steel_context_free(SteelContext *context);
 void steel_buffer_free(SteelBuffer buffer);
 #endif

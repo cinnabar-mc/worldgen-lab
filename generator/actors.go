@@ -50,7 +50,7 @@ var structureActors = map[string]struct {
 	"minecraft:drowned":         {identifier: "minecraft:drowned"},
 	"minecraft:elder_guardian":  {identifier: "minecraft:elder_guardian"},
 	"minecraft:evoker":          {identifier: "minecraft:evocation_illager"},
-	"minecraft:hoglin":          {identifier: "minecraft:hoglin"},
+	"minecraft:hoglin":          {"minecraft:hoglin", convertHoglin},
 	"minecraft:horse":           {"minecraft:horse", convertHorse},
 	"minecraft:iron_golem":      {identifier: "minecraft:iron_golem"},
 	"minecraft:pig":             {identifier: "minecraft:pig"},
@@ -102,7 +102,11 @@ func attribute(name string, value float32) map[string]any {
 	return map[string]any{"Name": name, "Base": value, "Current": value, "Max": value, "DefaultMax": value}
 }
 
+// convertHoglin keeps the hoglins of bastion remnants safe from their piglins.
+func convertHoglin(_, bedrock map[string]any) { bedrock["CannotBeHunted"] = byte(1) }
+
 func convertPiglin(java, bedrock map[string]any) {
+	bedrock["CannotHunt"] = byte(1)
 	if baby, _ := java["IsBaby"].(byte); baby != 0 {
 		bedrock["IsBaby"], bedrock["Age"] = baby, int32(-24000)
 	}

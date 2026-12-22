@@ -352,7 +352,7 @@ func TestFillColumnDecodesStructureActors(t *testing.T) {
 		"VillagerData": map[string]any{"level": int32(1), "profession": "minecraft:nitwit", "type": "minecraft:taiga"},
 	})
 	actor("minecraft:zombie_villager", -17, 75, 65, 0, map[string]any{
-		"VillagerData": map[string]any{"level": int32(1), "profession": "minecraft:cleric", "type": "minecraft:plains"},
+		"VillagerData": map[string]any{"level": int32(1), "profession": "minecraft:librarian", "type": "minecraft:plains"},
 	})
 	actor("minecraft:armor_stand", -17, 75, 65, 0, map[string]any{})
 	actor("minecraft:cat", -17, 75, 65, 0, map[string]any{"variant": "minecraft:all_black"})
@@ -377,7 +377,7 @@ func TestFillColumnDecodesStructureActors(t *testing.T) {
 	}
 	want := []map[string]any{
 		{"identifier": "minecraft:villager_v2", "Variant": int32(14), "MarkVariant": int32(6), "Age": int32(-21359), "IsBaby": byte(1), "Persistent": byte(1)},
-		{"identifier": "minecraft:zombie_villager_v2", "Variant": int32(7), "MarkVariant": int32(0)},
+		{"identifier": "minecraft:zombie_villager_v2", "Variant": int32(5), "MarkVariant": int32(0)},
 		{"identifier": "minecraft:cat", "Variant": int32(9)},
 		{"identifier": "minecraft:horse", "Variant": int32(5), "MarkVariant": int32(3)},
 		{"identifier": "minecraft:chest_minecart", "LootTable": "loot_tables/chests/abandoned_mineshaft.json", "LootTableSeed": int32(-5)},

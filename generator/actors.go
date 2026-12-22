@@ -46,6 +46,7 @@ var structureActors = map[string]struct {
 	"minecraft:cat":             {"minecraft:cat", convertCat},
 	"minecraft:chest_minecart":  {"minecraft:chest_minecart", convertLoot},
 	"minecraft:cow":             {identifier: "minecraft:cow"},
+	"minecraft:cushion":         {"minecraft:cushion", convertCushion},
 	"minecraft:drowned":         {identifier: "minecraft:drowned"},
 	"minecraft:elder_guardian":  {identifier: "minecraft:elder_guardian"},
 	"minecraft:evoker":          {identifier: "minecraft:evocation_illager"},
@@ -67,6 +68,16 @@ func convertCat(java, bedrock map[string]any) {
 	name, _ := java["variant"].(string)
 	if variant, ok := catVariants[name]; ok {
 		bedrock["Variant"] = variant
+	}
+}
+
+func convertCushion(java, bedrock map[string]any) {
+	name, _ := java["color"].(string)
+	bedrock["Variant"] = int32(15)
+	for _, colour := range item.Colours() {
+		if colour.String() == name {
+			bedrock["Variant"] = 15 - int32(colour.Uint8())
+		}
 	}
 }
 

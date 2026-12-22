@@ -337,7 +337,7 @@ func TestFillColumnDecodesStructureActors(t *testing.T) {
 	data, _ := biomeColumnData(conversionSections("uniform"))
 	data[3] = '6'
 	data = binary.LittleEndian.AppendUint16(data, 0)
-	data = binary.LittleEndian.AppendUint16(data, 8)
+	data = binary.LittleEndian.AppendUint16(data, 9)
 	actor := func(name string, x, y, z float64, yaw float32, java map[string]any) {
 		data = binary.LittleEndian.AppendUint16(data, uint16(len(name)))
 		data = append(data, name...)
@@ -354,7 +354,7 @@ func TestFillColumnDecodesStructureActors(t *testing.T) {
 	actor("minecraft:zombie_villager", -17, 75, 65, 0, map[string]any{
 		"VillagerData": map[string]any{"level": int32(1), "profession": "minecraft:cleric", "type": "minecraft:plains"},
 	})
-	actor("minecraft:cushion", -17, 75, 65, 0, map[string]any{"color": "red"})
+	actor("minecraft:armor_stand", -17, 75, 65, 0, map[string]any{})
 	actor("minecraft:cat", -17, 75, 65, 0, map[string]any{"variant": "minecraft:all_black"})
 	actor("minecraft:horse", -17, 75, 65, 0, map[string]any{"Variant": int32(773)})
 	actor("minecraft:chest_minecart", -17, 75.5, 65, 0, map[string]any{
@@ -363,6 +363,7 @@ func TestFillColumnDecodesStructureActors(t *testing.T) {
 	actor("minecraft:piglin", -17, 75, 65, 0, map[string]any{
 		"equipment": map[string]any{"mainhand": map[string]any{"id": "minecraft:crossbow", "count": int32(1)}},
 	})
+	actor("minecraft:cushion", -16.5, 75, 64.5, 90, map[string]any{"color": "light_gray"})
 	actor("minecraft:item_frame", -16.5, 75.5, 64.97, 0, map[string]any{
 		"Facing": byte(2), "Item": map[string]any{"id": "minecraft:elytra"},
 	})
@@ -380,6 +381,7 @@ func TestFillColumnDecodesStructureActors(t *testing.T) {
 		{"identifier": "minecraft:horse", "Variant": int32(5), "MarkVariant": int32(3)},
 		{"identifier": "minecraft:chest_minecart", "LootTable": "loot_tables/chests/abandoned_mineshaft.json", "LootTableSeed": int32(-5)},
 		{"identifier": "minecraft:piglin"},
+		{"identifier": "minecraft:cushion", "Variant": int32(7), "Yaw": float32(90)},
 	}
 	if len(column.Entities) != len(want) {
 		t.Fatalf("decoded actors = %v", column.Entities)

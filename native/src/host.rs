@@ -182,6 +182,21 @@ impl Context {
         })
     }
 
+    pub(crate) fn surface_biomes(
+        &self,
+        x: i32,
+        z: i32,
+        step: i32,
+        width: i32,
+        length: i32,
+    ) -> Vec<u8> {
+        assert!(x.abs_diff(0) <= 30_000_000 && z.abs_diff(0) <= 30_000_000);
+        assert!((1..=64).contains(&step));
+        assert!((1..=512).contains(&width) && (1..=512).contains(&length));
+        self.pool
+            .install(|| crate::biomes::surface(&self.generator, x, z, step, width, length))
+    }
+
     /// Waits on a completion channel; callers never poll or lock the scheduler.
     pub(crate) fn generate(&self, cx: i32, cz: i32) -> Vec<u8> {
         assert!(

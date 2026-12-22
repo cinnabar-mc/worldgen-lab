@@ -11,6 +11,7 @@ import "C"
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"unsafe"
 
 	"github.com/df-mc/dragonfly/server/block/cube"
@@ -106,6 +107,46 @@ func (g *Generator) LocateStructure(structure string, x, z, radius int, skip []c
 		pos[axis] = int(int32(binary.LittleEndian.Uint32(raw[axis*4:])))
 	}
 	return pos, true, nil
+}
+
+// SurfaceBiomes returns the biomes of width by length places, step blocks apart,
+// row by row from a block. The area does not need to be generated.
+func (g *Generator) SurfaceBiomes(x, z, step, width, length int) ([]world.Biome, error) {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	if g.native == nil {
+		return nil, errors.New("Steel generator is closed")
+	}
+	result := C.steel_surface_biomes(g.native.handle, C.int32_t(x), C.int32_t(z), C.int32_t(step), C.int32_t(width), C.int32_t(length))
+	defer C.steel_buffer_free(result)
+	raw := unsafe.Slice((*byte)(unsafe.Pointer(result.data)), int(result.len))
+	if result.failed != 0 {
+		return nil, errors.New(string(raw))
+	}
+	r := wireReader{data: raw}
+	palette := make([]world.Biome, r.u16())
+	for i := range palette {
+		name := r.text()
+		id, ok := g.table.Biomes[name]
+		if !ok {
+			id = g.table.Biomes["minecraft:plains"]
+		}
+		if palette[i], ok = world.BiomeByID(int(id)); !ok {
+			return nil, fmt.Errorf("unknown biome %q", name)
+		}
+	}
+	biomes := make([]world.Biome, width*length)
+	for i := range biomes {
+		index := int(r.u16())
+		if r.err != nil {
+			return nil, r.err
+		}
+		if index >= len(palette) {
+			return nil, errors.New("invalid Steel biome index")
+		}
+		biomes[i] = palette[index]
+	}
+	return biomes, nil
 }
 
 // Piece is the box that one piece of a structure occupies, both corners included.

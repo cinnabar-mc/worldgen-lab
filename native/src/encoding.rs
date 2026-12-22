@@ -25,7 +25,7 @@ pub(crate) static DESCRIPTORS: LazyLock<Vec<Vec<u8>>> = LazyLock::new(|| {
 });
 
 /// Writes a length-prefixed UTF-8 string to the bridge stream.
-fn string(out: &mut Vec<u8>, value: &str) {
+pub(crate) fn string(out: &mut Vec<u8>, value: &str) {
     let len = u16::try_from(value.len()).expect("state name too long");
     out.extend_from_slice(&len.to_le_bytes());
     out.extend_from_slice(value.as_bytes());

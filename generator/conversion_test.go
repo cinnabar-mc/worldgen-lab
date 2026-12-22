@@ -337,7 +337,7 @@ func TestFillColumnDecodesStructureActors(t *testing.T) {
 	data, _ := biomeColumnData(conversionSections("uniform"))
 	data[3] = '6'
 	data = binary.LittleEndian.AppendUint16(data, 0)
-	data = binary.LittleEndian.AppendUint16(data, 9)
+	data = binary.LittleEndian.AppendUint16(data, 10)
 	actor := func(name string, x, y, z float64, yaw float32, java map[string]any) {
 		data = binary.LittleEndian.AppendUint16(data, uint16(len(name)))
 		data = append(data, name...)
@@ -364,6 +364,7 @@ func TestFillColumnDecodesStructureActors(t *testing.T) {
 		"equipment": map[string]any{"mainhand": map[string]any{"id": "minecraft:crossbow", "count": int32(1)}},
 	})
 	actor("minecraft:cushion", -16.5, 75, 64.5, 90, map[string]any{"color": "light_gray"})
+	actor("minecraft:hoglin", -17, 75, 65, 0, map[string]any{})
 	actor("minecraft:item_frame", -16.5, 75.5, 64.97, 0, map[string]any{
 		"Facing": byte(2), "Item": map[string]any{"id": "minecraft:elytra"},
 	})
@@ -380,8 +381,9 @@ func TestFillColumnDecodesStructureActors(t *testing.T) {
 		{"identifier": "minecraft:cat", "Variant": int32(9)},
 		{"identifier": "minecraft:horse", "Variant": int32(5), "MarkVariant": int32(3)},
 		{"identifier": "minecraft:chest_minecart", "LootTable": "loot_tables/chests/abandoned_mineshaft.json", "LootTableSeed": int32(-5)},
-		{"identifier": "minecraft:piglin"},
+		{"identifier": "minecraft:piglin", "CannotHunt": byte(1)},
 		{"identifier": "minecraft:cushion", "Variant": int32(7), "Yaw": float32(90)},
+		{"identifier": "minecraft:hoglin", "CannotBeHunted": byte(1)},
 	}
 	if len(column.Entities) != len(want) {
 		t.Fatalf("decoded actors = %v", column.Entities)

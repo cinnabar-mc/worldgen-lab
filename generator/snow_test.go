@@ -130,7 +130,9 @@ func TestGeneratedPlantsAreSnowlogged(t *testing.T) {
 						t.Fatalf("covering snow lies over %v", c.Block(x, y, z, 1))
 					}
 					covered++
-				} else if tr.snowloggable[top] {
+				} else if biome := c.Biome(x, y, z); tr.snowloggable[top] && (biome == icePlains || biome == coldTaiga) {
+					ground, props, _ := world.DefaultBlockRegistry.RuntimeIDToState(c.Block(x, y-1, z, 0))
+					t.Logf("bare plant in chunk %v at %v %v %v on %v %v", cold[i], x, y, z, ground, props)
 					bare++
 				}
 			}

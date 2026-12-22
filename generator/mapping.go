@@ -47,6 +47,8 @@ type translatedState struct {
 	id          uint32
 	waterlogged bool
 	fallback    bool
+	snowy       bool
+	brewing     bool
 	blockEntity map[string]any
 }
 
@@ -59,6 +61,10 @@ type translator struct {
 	missingBiomes            sync.Map
 	prototypes               map[string]map[string]any
 	air, stone, water        uint32
+	coveringSnow             uint32
+	brewLevels               [3]uint32
+	brewing                  bool
+	snowloggable             map[uint32]bool
 	unmapped, unmappedBiomes *atomic.Uint64
 }
 
@@ -79,6 +85,8 @@ func newTranslator(registry chunk.BlockRegistry, table *mappingTable, log *slog.
 	if t.water, ok = t.lookup("minecraft:water[level=0]"); !ok {
 		return nil, fmt.Errorf("registry has no mapped water")
 	}
+	t.learnSnowloggable()
+	t.learnBrewLevels()
 	return t, nil
 }
 
@@ -146,7 +154,7 @@ func (t *translator) translate(java, defaultState string, solid bool) translated
 			}
 		}
 	}
-	state := translatedState{id: id, waterlogged: strings.Contains(java, "waterlogged=true"), fallback: !exact, blockEntity: t.stateBlockEntity(java)}
+	state := translatedState{id: id, waterlogged: strings.Contains(java, "waterlogged=true"), fallback: !exact, snowy: strings.Contains(java, "snowy=true"), brewing: t.brewing && java == brewMarker, blockEntity: t.stateBlockEntity(java)}
 	actual, loaded := t.states.LoadOrStore(java, state)
 	if !loaded && !exact {
 		t.unmapped.Add(1)

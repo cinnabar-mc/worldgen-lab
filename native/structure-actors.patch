@@ -43,6 +43,39 @@ index 1875fd67e920237486e8409260cf62c62b394a55..ccb60735df2b7f2b76d5ca63a622cc5a
 @@ -33 +33 @@ pub mod status;
 -pub use data::Chunk;
 +pub use data::{Chunk, StructureActor};
+diff --git a/steel-core/src/worldgen/feature/features/freeze_top_layer.rs b/steel-core/src/worldgen/feature/features/freeze_top_layer.rs
+index f8671387522c9f1b80667e69f54fac3601f44740..b777814916b593267a88ebc3d190e41561608533 100644
+--- a/steel-core/src/worldgen/feature/features/freeze_top_layer.rs
++++ b/steel-core/src/worldgen/feature/features/freeze_top_layer.rs
+@@ -29,0 +30,5 @@ impl FeatureDecorationRunner {
++                } else if Self::cold_enough_for_snow(region, biome, top_pos)
++                    && !region.block_state(top_pos).is_air()
++                {
++                    // Java leaves plants bare. Only snowy ground records that Bedrock buries them.
++                    Self::set_snowy_below(region, below_pos);
+diff --git a/steel-core/src/worldgen/feature/weather.rs b/steel-core/src/worldgen/feature/weather.rs
+index 2217e7cde4d098c9623b05855b7f0129d52cd6cd..4636958560336f2d3bc6b8e74c5f894889ad432a 100644
+--- a/steel-core/src/worldgen/feature/weather.rs
++++ b/steel-core/src/worldgen/feature/weather.rs
+@@ -79,0 +80,11 @@ impl FeatureDecorationRunner {
++    pub(super) fn cold_enough_for_snow(
++        region: &WorldGenRegion<'_>,
++        biome: BiomeRef,
++        pos: BlockPos,
++    ) -> bool {
++        biome.has_precipitation
++            && !Self::warm_enough_to_rain(region, biome, pos)
++            && !region.is_outside_build_height(pos.y())
++            && region.block_light_at(pos) < 10
++    }
++
+@@ -85,5 +96 @@ impl FeatureDecorationRunner {
+-        if !biome.has_precipitation
+-            || Self::warm_enough_to_rain(region, biome, pos)
+-            || region.is_outside_build_height(pos.y())
+-            || region.block_light_at(pos) >= 10
+-        {
++        if !Self::cold_enough_for_snow(region, biome, pos) {
 diff --git a/steel-core/src/worldgen/region.rs b/steel-core/src/worldgen/region.rs
 index fabd704757cc2a8e9de296a116cfc9c8b529df19..2346cd0ce9560d737354d1b272d948252f1fb0b8 100644
 --- a/steel-core/src/worldgen/region.rs
@@ -139,12 +172,21 @@ index f51fdfdc2b6e6784835e71e1adb3c871a83e645a..915fa41039c130a8a8975561709d4def
 +    }
 +
 diff --git a/steel-core/src/worldgen/structure/piece_placer/swamp_hut.rs b/steel-core/src/worldgen/structure/piece_placer/swamp_hut.rs
-index 240f5dd0f041a5398ab1cf6ba260699188f51f95..08a1363a103e79b3e360466efa5207a0c8405283 100644
+index 240f5dd0f041a5398ab1cf6ba260699188f51f95..8fe6eba6c323c8f5b0001775bc83b3312bd00639 100644
 --- a/steel-core/src/worldgen/structure/piece_placer/swamp_hut.rs
 +++ b/steel-core/src/worldgen/structure/piece_placer/swamp_hut.rs
 @@ -1,0 +2 @@ use glam::DVec3;
 +use simdnbt::owned::NbtCompound;
-@@ -101,0 +103,10 @@ fn spawn_swamp_hut_mob(
+@@ -60 +61,7 @@ fn place_swamp_hut(placer: &mut ScatteredFeaturePlacer<'_, '_>, data: &mut Swamp
+-    placer.place_block(vanilla_blocks::CAULDRON.default_state(), 4, 2, 6);
++    // Java leaves this cauldron empty. No structure has one with powder snow, so it marks Bedrock's potion.
++    placer.place_block(
++        vanilla_blocks::POWDER_SNOW_CAULDRON.default_state(),
++        4,
++        2,
++        6,
++    );
+@@ -101,0 +109,10 @@ fn spawn_swamp_hut_mob(
 +    let entity_pos = DVec3::new(
 +        f64::from(pos.x()) + 0.5,
 +        f64::from(pos.y()),

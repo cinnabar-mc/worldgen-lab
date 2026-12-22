@@ -243,6 +243,7 @@ func fillColumn(pos world.ChunkPos, column *chunk.Column, t *translator, data []
 		return 0, errors.New("invalid Steel chunk header")
 	}
 	var fallback uint64
+	var snowyGround []cube.Pos
 	filled := &chunk.Column{Chunk: c}
 	for section := range sections {
 		count := int(r.u16())
@@ -290,6 +291,10 @@ func fillColumn(pos world.ChunkPos, column *chunk.Column, t *translator, data []
 				}
 				state := palette[index]
 				x, y, z := uint8(i%16), uint8(i/256), uint8((i/16)%16)
+				if state.brewing {
+					at := cube.Pos{int(pos[0])*16 + int(x), floor + section*16 + int(y), int(pos[1])*16 + int(z)}
+					state.id, state.blockEntity = t.brew(at)
+				}
 				if state.id != t.air {
 					blocks.Set(x, y, z, state.id)
 				}
@@ -301,6 +306,9 @@ func fillColumn(pos world.ChunkPos, column *chunk.Column, t *translator, data []
 				}
 				if state.fallback {
 					fallback++
+				}
+				if state.snowy {
+					snowyGround = append(snowyGround, cube.Pos{int(x), floor + section*16 + int(y), int(z)})
 				}
 				if state.blockEntity != nil && section < len(c.Sub()) {
 					at := cube.Pos{int(pos[0])*16 + int(x), floor + section*16 + int(y), int(pos[1])*16 + int(z)}
@@ -335,6 +343,7 @@ func fillColumn(pos world.ChunkPos, column *chunk.Column, t *translator, data []
 			c.SetBiomeSection(int16(floor+section*16), cells)
 		}
 	}
+	t.snowlog(c, snowyGround)
 	if format == "SWG6" {
 		if err := r.readBlockEntities(pos, filled); err != nil {
 			return 0, err

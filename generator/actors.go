@@ -127,6 +127,10 @@ func convertVillager(java, bedrock map[string]any) {
 	profession, _ := data["profession"].(string)
 	biome, _ := data["type"].(string)
 	bedrock["Variant"], bedrock["MarkVariant"] = villagerProfessions[profession], villagerBiomes[biome]
+	if profession == "minecraft:cleric" {
+		// Only igloos place clerics. Bedrock Edition has snowy villagers of any profession there.
+		bedrock["Variant"], bedrock["MarkVariant"] = 1+rand.Int32N(14), villagerBiomes["minecraft:snow"]
+	}
 	bedrock["SkinID"] = rand.Int32N(villagerSkins)
 }
 

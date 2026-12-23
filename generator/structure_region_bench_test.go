@@ -17,7 +17,7 @@ func BenchmarkStructurePiecesRegion(b *testing.B) {
 		min       world.ChunkPos
 		hasPieces bool
 	}{
-		{"overworld", world.Overworld, world.ChunkPos{88, -128}, true},
+		{"overworld", world.Overworld, world.ChunkPos{32, -32}, true},
 		{"ancient_city", world.Overworld, world.ChunkPos{32, -64}, true},
 		{"nether", world.Nether, world.ChunkPos{-16, -16}, true},
 		{"empty_overworld", world.Overworld, world.ChunkPos{-16, -16}, false},

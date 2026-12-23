@@ -213,7 +213,7 @@ func TestStructurePiecesRegionInput(t *testing.T) {
 			t.Errorf("accepted invalid input %+v", tc)
 		}
 	}
-	pos := world.ChunkPos{104, -116}
+	pos := world.ChunkPos{49, -11}
 	for _, names := range [][]string{nil, {"unknown_structure", "stronghold"}} {
 		if starts, err := g.StructurePiecesRegion(names, pos, pos); err != nil || len(starts) != 0 {
 			t.Errorf("empty lookup %v: starts %d, error %v", names, len(starts), err)

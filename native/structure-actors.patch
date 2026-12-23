@@ -43,6 +43,32 @@ index 1875fd67e920237486e8409260cf62c62b394a55..ccb60735df2b7f2b76d5ca63a622cc5a
 @@ -33 +33 @@ pub mod status;
 -pub use data::Chunk;
 +pub use data::{Chunk, StructureActor};
+diff --git a/steel-core/src/worldgen/feature/features/blue_ice.rs b/steel-core/src/worldgen/feature/features/blue_ice.rs
+index e7116aca5106f0acf741db7e2233973b29a46a34..0a3b60d02487ea938a642ecf8d1d9e5f17b44387 100644
+--- a/steel-core/src/worldgen/feature/features/blue_ice.rs
++++ b/steel-core/src/worldgen/feature/features/blue_ice.rs
+@@ -60,10 +60,11 @@ impl FeatureDecorationRunner {
+-            for direction in Self::VANILLA_DIRECTION_VALUES {
+-                if region
+-                    .block_state(place_pos.relative(direction))
+-                    .get_block()
+-                    == &vanilla_blocks::BLUE_ICE
+-                {
+-                    let _ =
+-                        region.set_block_state(place_pos, blue_ice, UpdateFlags::UPDATE_CLIENTS);
+-                    break;
+-                }
++            let neighbors = Self::VANILLA_DIRECTION_VALUES
++                .iter()
++                .filter(|direction| {
++                    region
++                        .block_state(place_pos.relative(**direction))
++                        .get_block()
++                        == &vanilla_blocks::BLUE_ICE
++                })
++                .count();
++            if (1..=4).contains(&neighbors) {
++                let _ = region.set_block_state(place_pos, blue_ice, UpdateFlags::UPDATE_CLIENTS);
 diff --git a/steel-core/src/worldgen/feature/features/freeze_top_layer.rs b/steel-core/src/worldgen/feature/features/freeze_top_layer.rs
 index f8671387522c9f1b80667e69f54fac3601f44740..b777814916b593267a88ebc3d190e41561608533 100644
 --- a/steel-core/src/worldgen/feature/features/freeze_top_layer.rs

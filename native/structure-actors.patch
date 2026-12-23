@@ -238,9 +238,69 @@ index 4b5542bec6f48ecc996697a44336c21579f8e4f2..b73d6f7fe6c7e019beff9e97591dd5ee
 +            0.0,
 +            &NbtCompound::new(),
 +        );
+diff --git a/steel-core/src/worldgen/template/loading.rs b/steel-core/src/worldgen/template/loading.rs
+index 898104ffecdbbb3e80ca5680fbc8770342a51832..434b78aa59bda8186b18918c53aa38d13603d6a7 100644
+--- a/steel-core/src/worldgen/template/loading.rs
++++ b/steel-core/src/worldgen/template/loading.rs
+@@ -29 +29,29 @@ impl StructureTemplate {
+-        let template = Arc::new(Self::load_gzip_nbt(registry, bytes, &key.to_string())?);
++        let mut template = Self::load_gzip_nbt(registry, bytes, &key.to_string())?;
++        if key.namespace == "minecraft" {
++            if key.path == "igloo/top" {
++                template.replace_palette_blocks(
++                    registry,
++                    &[(&vanilla_blocks::ICE, &vanilla_blocks::PACKED_ICE)],
++                );
++            } else if key.path.starts_with("shipwreck/") {
++                template.replace_palette_blocks(
++                    registry,
++                    &[
++                        (&vanilla_blocks::OAK_LOG, &vanilla_blocks::STRIPPED_OAK_LOG),
++                        (
++                            &vanilla_blocks::SPRUCE_LOG,
++                            &vanilla_blocks::STRIPPED_SPRUCE_LOG,
++                        ),
++                        (
++                            &vanilla_blocks::JUNGLE_LOG,
++                            &vanilla_blocks::STRIPPED_JUNGLE_LOG,
++                        ),
++                        (
++                            &vanilla_blocks::DARK_OAK_LOG,
++                            &vanilla_blocks::STRIPPED_DARK_OAK_LOG,
++                        ),
++                    ],
++                );
++            }
++        }
++        let template = Arc::new(template);
+@@ -33,0 +62,17 @@ impl StructureTemplate {
++    fn replace_palette_blocks(
++        &mut self,
++        registry: &Registry,
++        replacements: &[(BlockRef, BlockRef)],
++    ) {
++        for palette in &mut self.palettes {
++            for block in &mut palette.blocks {
++                let source = block.state.get_block();
++                if let Some((_, target)) = replacements.iter().find(|(input, _)| *input == source) {
++                    block.state = registry
++                        .blocks
++                        .copy_matching_properties(block.state, target);
++                }
++            }
++        }
++    }
++
 diff --git a/steel-core/src/worldgen/template/placement.rs b/steel-core/src/worldgen/template/placement.rs
 index 9c1f18808b917aab26e554bd5eb75e7fbeeafbd1..bdff335f254ffbe5c27746253b8003782f8c90e1 100644
 --- a/steel-core/src/worldgen/template/placement.rs
 +++ b/steel-core/src/worldgen/template/placement.rs
 @@ -345,0 +346 @@ impl StructureTemplate {
 +            region.record_structure_actor(entity.entity_type, pos, rotation.0, &nbt);
+diff --git a/steel-core/src/worldgen/template/processors.rs b/steel-core/src/worldgen/template/processors.rs
+index f749ac7c5a27592ff6adba39a46d00c374195eb8..011bdfca1d1a0db8505df4471d67404ffad1c681 100644
+--- a/steel-core/src/worldgen/template/processors.rs
++++ b/steel-core/src/worldgen/template/processors.rs
+@@ -301 +301 @@ impl StructureTemplate {
+-        (random.next_f32() < 0.15).then(|| {
++        (f64::from(random.next_f32()) < 0.2).then(|| {

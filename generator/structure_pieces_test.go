@@ -2,11 +2,73 @@ package generator
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/df-mc/dragonfly/server/block/cube"
 	"github.com/df-mc/dragonfly/server/world"
 )
+
+func TestGeneratedStructureMaterials(t *testing.T) {
+	g := dimensionGenerator(t, world.Overworld)
+	for _, structure := range []string{"igloo", "shipwreck"} {
+		t.Run(structure, func(t *testing.T) {
+			start, ok, err := g.LocateStructure(structure, 0, 0, 100, nil)
+			if err != nil || !ok {
+				t.Fatalf("locate %s: %v, %v", structure, ok, err)
+			}
+			packedIce, strippedLogs, lootChests := 0, 0, 0
+			for cx := start.X()>>4 - 2; cx <= start.X()>>4+2; cx++ {
+				for cz := start.Z()>>4 - 2; cz <= start.Z()>>4+2; cz++ {
+					pos := world.ChunkPos{int32(cx), int32(cz)}
+					pieces, err := g.StructurePieces(structure, pos)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if len(pieces) == 0 {
+						continue
+					}
+					column := generatedColumn(g, world.Overworld, pos)
+					for _, e := range column.BlockEntities {
+						table, _ := e.Data["LootTable"].(string)
+						if strings.HasPrefix(table, "loot_tables/chests/shipwreck") {
+							lootChests++
+						}
+					}
+					c := column.Chunk
+					for z := cz * 16; z < cz*16+16; z++ {
+						for x := cx * 16; x < cx*16+16; x++ {
+							if !slices.ContainsFunc(pieces, func(p Piece) bool {
+								return p.Min.X() <= x && x <= p.Max.X() && p.Min.Z() <= z && z <= p.Max.Z()
+							}) {
+								continue
+							}
+							for y := c.Range().Min(); y <= c.Range().Max(); y++ {
+								id := c.Block(uint8(x&15), int16(y), uint8(z&15), 0)
+								name, props, _ := c.BlockRegistry().RuntimeIDToState(id)
+								switch {
+								case name == "minecraft:packed_ice":
+									packedIce++
+								case strings.HasPrefix(name, "minecraft:stripped_") && strings.HasSuffix(name, "_log"):
+									strippedLogs++
+									if props["pillar_axis"] == nil {
+										t.Errorf("shipwreck timber at (%d, %d, %d) has no axis", x, y, z)
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+			if structure == "igloo" && packedIce != 2 {
+				t.Errorf("igloo at %v has %d packed-ice blocks, want two windows", start, packedIce)
+			}
+			if structure == "shipwreck" && (strippedLogs == 0 || lootChests == 0) {
+				t.Errorf("shipwreck at %v has %d stripped logs and %d loot chests", start, strippedLogs, lootChests)
+			}
+		})
+	}
+}
 
 func TestStructurePiecesAcrossChunks(t *testing.T) {
 	g, err := (Config{Workers: 2}).New(t.Context(), 13579, nil)

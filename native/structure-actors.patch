@@ -598,7 +598,7 @@ index f749ac7c5a27592ff6adba39a46d00c374195eb8..bf8f3bee9d5f70d39d5237c75c07a631
 @@ -340,0 +341 @@ impl StructureTemplate {
 +            && Self::block_for_state(registry, current.state) != &vanilla_blocks::CHEST
 diff --git a/steel-worldgen/src/structure/generator.rs b/steel-worldgen/src/structure/generator.rs
-index 871b2cb1efb5900272f6416f699417f780577a3e..018db567d7f7b888ff029c16b9323475160e3120 100644
+index 871b2cb1efb5900272f6416f699417f780577a3e..40017dc7fb846c0e2052b4bbbd1b3514d0dfefe1 100644
 --- a/steel-worldgen/src/structure/generator.rs
 +++ b/steel-worldgen/src/structure/generator.rs
 @@ -155,0 +156,6 @@ pub struct StructureGenerator {
@@ -658,7 +658,7 @@ index 871b2cb1efb5900272f6416f699417f780577a3e..018db567d7f7b888ff029c16b9323475
 +                } else {
 +                    push(x, -radius);
 +                    push(x, radius);
-@@ -835,0 +843,84 @@ impl StructureGenerator {
+@@ -835,0 +843,115 @@ impl StructureGenerator {
 +    /// Generates one structure start, preserving the weighted selection of its set.
 +    pub fn generate_start_for_structure(
 +        &self,
@@ -695,14 +695,45 @@ index 871b2cb1efb5900272f6416f699417f780577a3e..018db567d7f7b888ff029c16b9323475
 +    ) -> bool {
 +        match self.start_set(ctx, target) {
 +            StartSet::Missing => false,
-+            StartSet::Dependent => self
-+                .generate_starts_for_chunk(ctx, |_| false)
-+                .iter()
-+                .any(|start| &start.structure == target),
++            StartSet::Dependent => self.probe_starts_for_chunk(ctx, target),
 +            StartSet::Single(set) => self
 +                .select_entry(set, ctx, Self::probe_entry)
-+                .is_some_and(|structure| &structure.key == target),
++                .is_some_and(|(structure, _)| &structure.key == target),
 +        }
++    }
++
++    fn probe_starts_for_chunk(
++        &self,
++        ctx: &mut dyn StructureGenerationContext,
++        target: &Identifier,
++    ) -> bool {
++        let Some(last) = self.structure_sets.iter().rposition(|(_, set)| {
++            set.structures.iter().any(|entry| &entry.structure == target)
++        }) else {
++            return false;
++        };
++        let (x, z) = (ctx.chunk_x(), ctx.chunk_z());
++        let mut generated_keys = FxHashSet::default();
++        for (key, set) in &self.structure_sets[..=last] {
++            if !self.is_structure_chunk_for_set(key, x, z, &mut Vec::new())
++                || set
++                    .structures
++                    .iter()
++                    .any(|entry| generated_keys.contains(&entry.structure))
++            {
++                continue;
++            }
++            let Some((structure, has_pieces)) = self.select_entry(set, ctx, Self::probe_entry) else {
++                continue;
++            };
++            if &structure.key == target {
++                return true;
++            }
++            if has_pieces {
++                generated_keys.insert(structure.key.clone());
++            }
++        }
++        false
 +    }
 +
 +    fn start_set(&self, ctx: &dyn StructureGenerationContext, target: &Identifier) -> StartSet<'_> {
@@ -743,7 +774,7 @@ index 871b2cb1efb5900272f6416f699417f780577a3e..018db567d7f7b888ff029c16b9323475
 +        }
 +    }
 +
-@@ -900,0 +992,13 @@ impl StructureGenerator {
+@@ -900,0 +1023,13 @@ impl StructureGenerator {
 +        self.select_entry(set, ctx, Self::try_generate_entry)
 +    }
 +
@@ -757,29 +788,29 @@ index 871b2cb1efb5900272f6416f699417f780577a3e..018db567d7f7b888ff029c16b9323475
 +            &mut dyn StructureGenerationContext,
 +        ) -> Option<T>,
 +    ) -> Option<T> {
-@@ -902 +1006 @@ impl StructureGenerator {
+@@ -902 +1037 @@ impl StructureGenerator {
 -            return self.try_generate_entry(&set.structures[0], ctx);
 +            return check(self, &set.structures[0], ctx);
-@@ -923 +1027 @@ impl StructureGenerator {
+@@ -923 +1058 @@ impl StructureGenerator {
 -            if let Some(generated) = self.try_generate_entry(candidate, ctx) {
 +            if let Some(generated) = check(self, candidate, ctx) {
-@@ -933,0 +1038,14 @@ impl StructureGenerator {
+@@ -933,0 +1069,14 @@ impl StructureGenerator {
 +    fn probe_entry(
 +        &self,
 +        entry: &StructureSelectionEntry,
 +        ctx: &mut dyn StructureGenerationContext,
-+    ) -> Option<StructureRef> {
++    ) -> Option<(StructureRef, bool)> {
 +        let structure = *self.structure_data.get(&entry.structure)?;
 +        let implementation = self.structure_impls.get(&structure.structure_type)?;
 +        let mut rng = LegacyRandom::from_seed(0);
 +        rng.set_large_feature_seed(self.seed, ctx.chunk_x(), ctx.chunk_z());
 +        implementation
-+            .can_generate(ctx, structure, &mut rng)
-+            .then_some(structure)
++            .start_has_pieces(ctx, structure, &mut rng)
++            .map(|has_pieces| (structure, has_pieces))
 +    }
 +
 diff --git a/steel-worldgen/src/structure/jigsaw.rs b/steel-worldgen/src/structure/jigsaw.rs
-index 8f3a0e104ffd324e173b821fd295c9427bd52626..b2a073800b888d63d282c671e691aed0f0c061cf 100644
+index 8f3a0e104ffd324e173b821fd295c9427bd52626..9ee063768cc4d6a57ed26886008cfd1db9adc0dd 100644
 --- a/steel-worldgen/src/structure/jigsaw.rs
 +++ b/steel-worldgen/src/structure/jigsaw.rs
 @@ -946,41 +946 @@ impl Structure for JigsawStructure {
@@ -825,18 +856,16 @@ index 8f3a0e104ffd324e173b821fd295c9427bd52626..b2a073800b888d63d282c671e691aed0
 -            return None;
 -        }
 +        let (started, mut assembly_rng, alias_map) = start_for_structure(ctx, structure, config)?;
-@@ -1031,0 +992,68 @@ impl Structure for JigsawStructure {
+@@ -1031,0 +992,66 @@ impl Structure for JigsawStructure {
 +
-+    fn can_generate(
++    fn start_has_pieces(
 +        &self,
 +        ctx: &mut dyn StructureGenerationContext,
 +        structure: &StructureData,
 +        _rng: &mut LegacyRandom,
-+    ) -> bool {
-+        structure
-+            .config
-+            .as_jigsaw()
-+            .is_some_and(|config| start_for_structure(ctx, structure, config).is_some())
++    ) -> Option<bool> {
++        let config = structure.config.as_jigsaw()?;
++        start_for_structure(ctx, structure, config).map(|_| true)
 +    }
 +}
 +
@@ -895,17 +924,18 @@ index 8f3a0e104ffd324e173b821fd295c9427bd52626..b2a073800b888d63d282c671e691aed0
 +
 +    Some((started, assembly_rng, alias_map))
 diff --git a/steel-worldgen/src/structure/mod.rs b/steel-worldgen/src/structure/mod.rs
-index a02920f5b3f806f178690f17026b50ea06d5997e..b0238ff86f70f74db196b4e8f4301af2bd491bf7 100644
+index a02920f5b3f806f178690f17026b50ea06d5997e..fa8f3dfb8349e04dc799b008f4bc43ad1b64dfec 100644
 --- a/steel-worldgen/src/structure/mod.rs
 +++ b/steel-worldgen/src/structure/mod.rs
-@@ -62,0 +63,10 @@ pub trait Structure: Send + Sync {
+@@ -62,0 +63,11 @@ pub trait Structure: Send + Sync {
 +
-+    /// Tests the generation point without building children when possible.
-+    fn can_generate(
++    /// Returns whether a valid start contains pieces, omitting child assembly when possible.
++    fn start_has_pieces(
 +        &self,
 +        ctx: &mut dyn StructureGenerationContext,
 +        structure: &StructureData,
 +        rng: &mut LegacyRandom,
-+    ) -> bool {
-+        self.find_generation_point(ctx, structure, rng).is_some()
++    ) -> Option<bool> {
++        self.find_generation_point(ctx, structure, rng)
++            .map(|start| !start.pieces.is_empty())
 +    }

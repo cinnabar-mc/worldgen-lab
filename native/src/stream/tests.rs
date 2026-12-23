@@ -87,7 +87,7 @@ async fn empty_completion_skips_occupied_pool_and_expires_waiters() {
     let expired = request(&mut epoch, (0, 0), Instant::now() - REQUEST_DEADLINE, 2);
     let mut pending = request(&mut epoch, (1, 0), Instant::now(), 1);
 
-    let submitted = submitted_jobs(&pool, || epoch.complete(&pool));
+    let submitted = submitted_jobs(&pool, || epoch.complete(&pool, true));
 
     assert_eq!(epoch.ticks, 1);
     for mut reply in expired {
@@ -134,8 +134,9 @@ async fn nonempty_completion_preserves_bytes_tickets_and_all_waiters() {
     let mut pending = request(&mut epoch, (2, 0), Instant::now(), 1);
     let mut expired = request(&mut epoch, (3, 0), Instant::now() - REQUEST_DEADLINE, 1);
 
+    epoch.tick();
     // This positive control also proves the observer detects a nonempty pool install.
-    let submitted = submitted_jobs(&pool, || epoch.complete(&pool));
+    let submitted = submitted_jobs(&pool, || epoch.complete(&pool, false));
 
     let first_reply = first[0].try_recv().unwrap().unwrap();
     let duplicate_reply = first[1].try_recv().unwrap().unwrap();
@@ -201,7 +202,9 @@ async fn cancelled_waiters_release_unclaimed_tickets() {
     drop(abandoned);
     drop(shared.pop());
 
-    epoch.complete(&pool);
+    epoch.complete(&pool, false);
+
+    assert_eq!(epoch.ticks, 1);
 
     assert!(!epoch.pending.contains_key(&(0, 0)));
     assert_eq!(epoch.waiting(), 1);

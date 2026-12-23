@@ -8,6 +8,30 @@ index 9312a7363167735453ac4d960ee59cef8043d489..cde665a0ff497d916da8029ea4f545f5
 +        self.full_publications.publication().await;
 +    }
 +
+diff --git a/steel-core/src/chunk/chunk_request.rs b/steel-core/src/chunk/chunk_request.rs
+index 54c2f31073496c7394a6891ce34d6cfe7568d133..3834b5def7dd68f2374c8c7d2235f59274b04312 100644
+--- a/steel-core/src/chunk/chunk_request.rs
++++ b/steel-core/src/chunk/chunk_request.rs
+@@ -208,0 +209,19 @@ impl ChunkRequestHandle {
++
++    /// Returns a single requested holder once its tickets and status are ready.
++    #[must_use]
++    pub fn ready_chunk(&self) -> Option<Arc<ChunkHolder>> {
++        let inner = self.inner.as_ref()?;
++        let [pos] = inner.lease.positions.as_ref() else {
++            return None;
++        };
++        if !inner.tickets_committed() {
++            return None;
++        }
++        let holder = inner
++            .lease
++            .chunk_map
++            .chunks
++            .read_sync(pos, |_, holder| Arc::clone(holder))?;
++        holder.try_chunk(inner.status)?;
++        Some(holder)
++    }
 diff --git a/steel-core/src/chunk/data.rs b/steel-core/src/chunk/data.rs
 index 6780cf4bb24bedf2aa862be5102c785296d4f759..3b01f1b83c97876f6737a68eb786952e88490073 100644
 --- a/steel-core/src/chunk/data.rs

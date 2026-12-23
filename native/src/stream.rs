@@ -102,20 +102,22 @@ impl Epoch {
             .sum()
     }
 
-    /// Ticks, replies to every request whose chunk reached Full and keeps one ticket per
-    /// position, then fails requests older than REQUEST_DEADLINE.
-    fn complete(&mut self, pool: &rayon::ThreadPool) {
+    /// Replies to requests whose chunks reached Full and releases expired or unclaimed tickets.
+    fn complete(&mut self, pool: &rayon::ThreadPool, update_source: bool) {
+        let pending_count = self.pending.len();
         self.pending.retain(|_, pending| {
             pending.waiters.retain(|waiter| !waiter.is_closed());
             !pending.waiters.is_empty()
         });
-        self.tick();
+        if update_source || self.pending.len() != pending_count {
+            self.tick();
+        }
         let ready: Vec<_> = self
             .pending
             .iter()
             .filter_map(|(pos, pending)| {
-                let ready = pending.handle.ready_chunks()?;
-                Some((*pos, Arc::clone(&ready.holders[0])))
+                let holder = pending.handle.ready_chunk()?;
+                Some((*pos, holder))
             })
             .collect();
         let encoded: Vec<_> = if ready.is_empty() {
@@ -183,10 +185,11 @@ pub(crate) async fn serve(
         let outstanding = live.waiting() + retiring.iter().map(Epoch::waiting).sum::<usize>();
         let reading = accepting && outstanding < MAX_PENDING;
         let mut incoming = Vec::new();
+        let mut update_source = true;
         if busy || !reading {
             tokio::select! {
                 job = jobs.recv(), if reading => incoming.push(job.flatten()),
-                () = live.world.chunk_map.full_chunk_published(), if !live.pending.is_empty() => {}
+                () = live.world.chunk_map.full_chunk_published(), if !live.pending.is_empty() => update_source = false,
                 () = tokio::time::sleep(TICK) => {}
             }
         } else {
@@ -198,6 +201,7 @@ pub(crate) async fn serve(
         {
             incoming.push(job);
         }
+        update_source |= !incoming.is_empty();
         for job in incoming {
             let Some(job) = job else {
                 accepting = false;
@@ -230,7 +234,7 @@ pub(crate) async fn serve(
         }
         for epoch in retiring.iter_mut().chain(std::iter::once(&mut live)) {
             if !epoch.pending.is_empty() {
-                epoch.complete(&pool);
+                epoch.complete(&pool, update_source);
             }
         }
         for epoch in retiring.extract_if(.., |epoch| epoch.pending.is_empty()) {

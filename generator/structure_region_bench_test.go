@@ -70,7 +70,16 @@ func BenchmarkStructurePiecesRegion(b *testing.B) {
 }
 
 func BenchmarkStructureRegionContention(b *testing.B) {
-	min, max := world.ChunkPos{-16, -16}, world.ChunkPos{15, 15}
+	b.Run("nether", func(b *testing.B) {
+		benchmarkStructureContention(b, world.Nether, world.ChunkPos{-16, -16})
+	})
+	b.Run("ancient_city", func(b *testing.B) {
+		benchmarkStructureContention(b, world.Overworld, world.ChunkPos{32, -64})
+	})
+}
+
+func benchmarkStructureContention(b *testing.B, dim world.Dimension, min world.ChunkPos) {
+	max := world.ChunkPos{min[0] + 31, min[1] + 31}
 	for _, mode := range []string{"idle_old", "idle_region", "terrain_only", "terrain_old", "terrain_region"} {
 		b.Run(mode, func(b *testing.B) {
 			var totalTerrain, totalLookups int
@@ -78,7 +87,7 @@ func BenchmarkStructureRegionContention(b *testing.B) {
 			var latencies []time.Duration
 			for b.Loop() {
 				b.StopTimer()
-				g, err := (Config{Dimension: world.Nether, Workers: 4}).New(b.Context(), 42, nil)
+				g, err := (Config{Dimension: dim, Workers: 4}).New(b.Context(), 42, nil)
 				if err != nil {
 					b.Fatal(err)
 				}
@@ -91,7 +100,7 @@ func BenchmarkStructureRegionContention(b *testing.B) {
 						workers.Go(func() {
 							for !stop.Load() {
 								i := int32(next.Add(1) - 1)
-								_, err := g.native.generate(i%32-16, i/32-16)
+								_, err := g.native.generate(i%32+min[0], i/32+min[1])
 								if err != nil {
 									b.Error(err)
 									return
@@ -123,7 +132,7 @@ func BenchmarkStructureRegionContention(b *testing.B) {
 						begin := time.Now()
 						switch mode {
 						case "terrain_old", "idle_old":
-							lookupErr = oldSpawningStructurePieces(g, world.ChunkPos{i%32 - 16, i/32%32 - 16})
+							lookupErr = oldSpawningStructurePieces(g, world.ChunkPos{i%32 + min[0], i/32%32 + min[1]})
 						default:
 							_, lookupErr = g.StructurePiecesRegion(spawningStructureNames, min, max)
 						}

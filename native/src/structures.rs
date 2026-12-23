@@ -10,7 +10,8 @@ use steel_worldgen::structure::squared_distance;
 use tokio::sync::{Semaphore, watch};
 
 const REACH: u32 = 10;
-const CACHE_ENTRIES: usize = 4096;
+const CACHE_ENTRIES: usize = 16_384;
+const CACHE_PIECE_CORNERS: usize = 131_072;
 const LOCATE_TIMEOUT: Duration = Duration::from_secs(4);
 const LOCATE_EXPIRED: &str = "Steel structure search timed out or was cancelled";
 
@@ -34,6 +35,7 @@ pub(crate) struct Starts(Mutex<StartCache>);
 struct StartCache {
     entries: FxHashMap<CacheKey, CachedStart>,
     order: VecDeque<CacheKey>,
+    piece_corners: usize,
 }
 
 #[derive(Clone)]
@@ -41,6 +43,15 @@ enum CachedStart {
     Absent,
     Present,
     WithPieces(Corners),
+}
+
+impl CachedStart {
+    fn corner_count(&self) -> usize {
+        match self {
+            Self::WithPieces(corners) => corners.len(),
+            Self::Absent | Self::Present => 0,
+        }
+    }
 }
 
 impl Starts {
@@ -53,19 +64,30 @@ impl Starts {
             .cloned()
     }
 
-    fn store(&self, key: CacheKey, start: CachedStart) {
+    fn store(&self, key: CacheKey, mut start: CachedStart) {
         let mut cache = self.0.lock().expect("structure start cache");
-        if let Some(previous) = cache.entries.get_mut(&key) {
-            if matches!(start, CachedStart::WithPieces(_)) {
-                *previous = start;
-            }
+        let previous = cache.entries.get(&key);
+        let old_corners = previous.map_or(0, CachedStart::corner_count);
+        if previous.is_some() && !matches!(start, CachedStart::WithPieces(_)) {
             return;
         }
-        cache.entries.insert(key.clone(), start);
+        if cache.piece_corners - old_corners + start.corner_count() > CACHE_PIECE_CORNERS {
+            if old_corners != 0 {
+                return;
+            }
+            start = CachedStart::Present;
+        }
+        cache.piece_corners += start.corner_count();
+        cache.piece_corners -= old_corners;
+        if cache.entries.insert(key.clone(), start).is_some() {
+            return;
+        }
         cache.order.push_back(key);
         if cache.order.len() > CACHE_ENTRIES {
             let oldest = cache.order.pop_front().expect("oldest structure start");
-            cache.entries.remove(&oldest);
+            if let Some(removed) = cache.entries.remove(&oldest) {
+                cache.piece_corners -= removed.corner_count();
+            }
         }
     }
 

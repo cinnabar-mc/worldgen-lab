@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::mpsc;
 use steel_core::bootstrap::init_globals;
 use steel_core::chunk::chunk_holder::ChunkHolder;
 use steel_core::worldgen::EmptyChunkGenerator;
@@ -23,8 +24,8 @@ fn request(
     pos: (i32, i32),
     since: Instant,
     callers: usize,
-) -> Vec<mpsc::Receiver<ChunkBytes>> {
-    let (waiters, replies) = (0..callers).map(|_| mpsc::sync_channel(1)).unzip();
+) -> Vec<oneshot::Receiver<ChunkBytes>> {
+    let (waiters, replies) = (0..callers).map(|_| oneshot::channel()).unzip();
     let handle = epoch.world.chunk_map.request_chunk(
         ChunkPos::new(pos.0, pos.1),
         ChunkStatus::Full,
@@ -84,19 +85,22 @@ async fn empty_completion_skips_occupied_pool_and_expires_waiters() {
     );
     let mut epoch = test_epoch(&pool).await;
     let expired = request(&mut epoch, (0, 0), Instant::now() - REQUEST_DEADLINE, 2);
-    let pending = request(&mut epoch, (1, 0), Instant::now(), 1);
+    let mut pending = request(&mut epoch, (1, 0), Instant::now(), 1);
 
-    let submitted = submitted_jobs(&pool, || epoch.complete(&pool));
+    let submitted = submitted_jobs(&pool, || epoch.complete(&pool, true));
 
     assert_eq!(epoch.ticks, 1);
-    for reply in expired {
+    for mut reply in expired {
         assert_eq!(
             reply.try_recv().unwrap(),
             Err("Steel chunk generation timed out".to_owned())
         );
-        assert_eq!(reply.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+        assert_eq!(reply.try_recv(), Err(oneshot::error::TryRecvError::Closed));
     }
-    assert_eq!(pending[0].try_recv(), Err(mpsc::TryRecvError::Empty));
+    assert_eq!(
+        pending[0].try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    );
     assert_eq!(epoch.waiting(), 1);
     assert_eq!(epoch.pending.len(), 1);
     assert!(epoch.pending.contains_key(&(1, 0)));
@@ -125,31 +129,38 @@ async fn nonempty_completion_preserves_bytes_tickets_and_all_waiters() {
     let first_bytes = ready_chunk(&holders[0], vanilla_blocks::STONE.default_state());
     let second_bytes = ready_chunk(&holders[1], vanilla_blocks::DIRT.default_state());
     assert_ne!(first_bytes, second_bytes);
-    let first = request(&mut epoch, (0, 0), Instant::now() - REQUEST_DEADLINE, 2);
-    let second = request(&mut epoch, (1, 0), Instant::now(), 1);
-    let pending = request(&mut epoch, (2, 0), Instant::now(), 1);
-    let expired = request(&mut epoch, (3, 0), Instant::now() - REQUEST_DEADLINE, 1);
+    let mut first = request(&mut epoch, (0, 0), Instant::now() - REQUEST_DEADLINE, 2);
+    let mut second = request(&mut epoch, (1, 0), Instant::now(), 1);
+    let mut pending = request(&mut epoch, (2, 0), Instant::now(), 1);
+    let mut expired = request(&mut epoch, (3, 0), Instant::now() - REQUEST_DEADLINE, 1);
 
+    epoch.tick();
     // This positive control also proves the observer detects a nonempty pool install.
-    let submitted = submitted_jobs(&pool, || epoch.complete(&pool));
+    let submitted = submitted_jobs(&pool, || epoch.complete(&pool, false));
 
     let first_reply = first[0].try_recv().unwrap().unwrap();
     let duplicate_reply = first[1].try_recv().unwrap().unwrap();
-    assert_eq!(&*first_reply, first_bytes.as_slice());
+    assert_eq!(first_reply.as_slice(), first_bytes.as_slice());
     assert!(Arc::ptr_eq(&first_reply, &duplicate_reply));
     assert_eq!(
-        &*second[0].try_recv().unwrap().unwrap(),
+        second[0].try_recv().unwrap().unwrap().as_slice(),
         second_bytes.as_slice()
     );
-    for reply in first.iter().chain(&second) {
-        assert_eq!(reply.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    for reply in first.iter_mut().chain(&mut second) {
+        assert_eq!(reply.try_recv(), Err(oneshot::error::TryRecvError::Closed));
     }
-    assert_eq!(pending[0].try_recv(), Err(mpsc::TryRecvError::Empty));
+    assert_eq!(
+        pending[0].try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    );
     assert_eq!(
         expired[0].try_recv().unwrap(),
         Err("Steel chunk generation timed out".to_owned())
     );
-    assert_eq!(expired[0].try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    assert_eq!(
+        expired[0].try_recv(),
+        Err(oneshot::error::TryRecvError::Closed)
+    );
     assert_eq!(epoch.ticks, 1);
     assert_eq!(epoch.waiting(), 1);
     assert_eq!(epoch.pending.len(), 1);
@@ -175,4 +186,29 @@ async fn nonempty_completion_preserves_bytes_tickets_and_all_waiters() {
     assert!(epoch.warm.is_none());
     close_world(&epoch.world).await;
     assert_eq!(submitted, 1);
+}
+
+#[tokio::test]
+async fn cancelled_waiters_release_unclaimed_tickets() {
+    let pool = Arc::new(
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap(),
+    );
+    let mut epoch = test_epoch(&pool).await;
+    let abandoned = request(&mut epoch, (0, 0), Instant::now(), 1);
+    let mut shared = request(&mut epoch, (1, 0), Instant::now(), 2);
+    drop(abandoned);
+    drop(shared.pop());
+
+    epoch.complete(&pool, false);
+
+    assert_eq!(epoch.ticks, 1);
+
+    assert!(!epoch.pending.contains_key(&(0, 0)));
+    assert_eq!(epoch.waiting(), 1);
+    assert_eq!(epoch.pending[&(1, 0)].waiters.len(), 1);
+    assert!(epoch.retained.is_empty());
+    close_world(&epoch.world).await;
 }

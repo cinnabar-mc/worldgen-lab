@@ -7,7 +7,7 @@ use crate::host::{ChunkBytes, Job, close_world, open_world};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::VecDeque;
-use std::sync::{Arc, mpsc};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use steel_core::chunk::chunk_pyramid::GENERATION_PYRAMID;
 use steel_core::chunk::chunk_request::{
@@ -18,7 +18,7 @@ use steel_core::entity::damage::DamageHistory;
 use steel_core::world::World;
 use steel_core::worldgen::ChunkGeneratorType;
 use steel_utils::ChunkPos;
-use tokio::sync::mpsc as queue;
+use tokio::sync::{mpsc as queue, oneshot};
 
 /// Chunk-source phase interval while requests are outstanding; it bounds added latency.
 const TICK: Duration = Duration::from_millis(2);
@@ -43,7 +43,7 @@ const WARM_CHUNKS: usize = 256;
 /// An unfinished request and every caller waiting for it.
 struct Pending {
     handle: ChunkRequestHandle,
-    waiters: Vec<mpsc::SyncSender<ChunkBytes>>,
+    waiters: Vec<oneshot::Sender<ChunkBytes>>,
     since: Instant,
 }
 
@@ -102,16 +102,22 @@ impl Epoch {
             .sum()
     }
 
-    /// Ticks, replies to every request whose chunk reached Full and keeps one ticket per
-    /// position, then fails requests older than REQUEST_DEADLINE.
-    fn complete(&mut self, pool: &rayon::ThreadPool) {
-        self.tick();
+    /// Replies to requests whose chunks reached Full and releases expired or unclaimed tickets.
+    fn complete(&mut self, pool: &rayon::ThreadPool, update_source: bool) {
+        let pending_count = self.pending.len();
+        self.pending.retain(|_, pending| {
+            pending.waiters.retain(|waiter| !waiter.is_closed());
+            !pending.waiters.is_empty()
+        });
+        if update_source || self.pending.len() != pending_count {
+            self.tick();
+        }
         let ready: Vec<_> = self
             .pending
             .iter()
             .filter_map(|(pos, pending)| {
-                let ready = pending.handle.ready_chunks()?;
-                Some((*pos, Arc::clone(&ready.holders[0])))
+                let holder = pending.handle.ready_chunk()?;
+                Some((*pos, holder))
             })
             .collect();
         let encoded: Vec<_> = if ready.is_empty() {
@@ -123,7 +129,7 @@ impl Epoch {
                     .map(|(pos, holder)| {
                         let bytes = holder
                             .try_chunk(ChunkStatus::Full)
-                            .map(|chunk| Arc::<[u8]>::from(encode(chunk)))
+                            .map(|chunk| Arc::new(encode(chunk)))
                             .ok_or_else(|| "Full chunk disappeared before encoding".to_owned());
                         (*pos, bytes)
                     })
@@ -134,15 +140,19 @@ impl Epoch {
             let Pending {
                 handle, waiters, ..
             } = self.pending.remove(&pos).expect("ready request");
+            let mut claimed = false;
+            for waiter in waiters {
+                claimed |= waiter.send(bytes.clone()).is_ok();
+            }
+            if !claimed {
+                continue;
+            }
             self.retained.entry(pos).or_insert(handle);
             self.hold(pos);
             if self.recent.len() == WARM_CHUNKS {
                 self.recent.pop_front();
             }
             self.recent.push_back(pos);
-            for waiter in waiters {
-                let _ = waiter.send(bytes.clone());
-            }
         }
         for (_, pending) in self
             .pending
@@ -175,11 +185,11 @@ pub(crate) async fn serve(
         let outstanding = live.waiting() + retiring.iter().map(Epoch::waiting).sum::<usize>();
         let reading = accepting && outstanding < MAX_PENDING;
         let mut incoming = Vec::new();
-        if !reading {
-            tokio::time::sleep(TICK).await;
-        } else if busy {
+        let mut update_source = true;
+        if busy || !reading {
             tokio::select! {
-                job = jobs.recv() => incoming.push(job.flatten()),
+                job = jobs.recv(), if reading => incoming.push(job.flatten()),
+                () = live.world.chunk_map.full_chunk_published(), if !live.pending.is_empty() => update_source = false,
                 () = tokio::time::sleep(TICK) => {}
             }
         } else {
@@ -191,11 +201,15 @@ pub(crate) async fn serve(
         {
             incoming.push(job);
         }
+        update_source |= !incoming.is_empty();
         for job in incoming {
             let Some(job) = job else {
                 accepting = false;
                 continue;
             };
+            if job.reply.is_closed() {
+                continue;
+            }
             if let Some(pending) = retiring
                 .iter_mut()
                 .chain(std::iter::once(&mut live))
@@ -220,7 +234,7 @@ pub(crate) async fn serve(
         }
         for epoch in retiring.iter_mut().chain(std::iter::once(&mut live)) {
             if !epoch.pending.is_empty() {
-                epoch.complete(&pool);
+                epoch.complete(&pool, update_source);
             }
         }
         for epoch in retiring.extract_if(.., |epoch| epoch.pending.is_empty()) {

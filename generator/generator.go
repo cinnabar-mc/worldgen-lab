@@ -2,6 +2,7 @@
 package generator
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"log/slog"
 	"maps"
 	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -125,17 +127,18 @@ func (g *Generator) GenerateChunk(pos world.ChunkPos, c *chunk.Chunk) {
 }
 
 func (g *Generator) GenerateColumn(pos world.ChunkPos, column *chunk.Column) {
-	if err := g.generateColumn(context.Background(), pos, column); err != nil {
+	if err := g.GenerateColumnContext(context.Background(), pos, column); err != nil {
 		panic(fmt.Errorf("generate Steel column %v: %w", pos, err))
 	}
 }
 
 // Generate fills one chunk and returns errors to tools that can handle them.
 func (g *Generator) Generate(ctx context.Context, pos world.ChunkPos, c *chunk.Chunk) error {
-	return g.generateColumn(ctx, pos, &chunk.Column{Chunk: c})
+	return g.GenerateColumnContext(ctx, pos, &chunk.Column{Chunk: c})
 }
 
-func (g *Generator) generateColumn(ctx context.Context, pos world.ChunkPos, column *chunk.Column) error {
+// GenerateColumnContext fills a column and releases generation requests when ctx is cancelled.
+func (g *Generator) GenerateColumnContext(ctx context.Context, pos world.ChunkPos, column *chunk.Column) error {
 	c := column.Chunk
 	if err := ctx.Err(); err != nil {
 		return err
@@ -152,14 +155,15 @@ func (g *Generator) generateColumn(ctx context.Context, pos world.ChunkPos, colu
 	if err != nil {
 		return err
 	}
-	data, err := g.native.generate(pos[0], pos[1])
+	data, err := g.native.generate(ctx, pos[0], pos[1])
 	if err != nil {
 		return err
 	}
+	defer data.free()
 	if err = ctx.Err(); err != nil {
 		return err
 	}
-	fallback, err := fillColumn(pos, column, translator, data)
+	fallback, err := fillColumn(pos, column, translator, data.bytes())
 	if err != nil {
 		return err
 	}
@@ -234,7 +238,9 @@ func (r *wireReader) u16() uint16 {
 // text reads a length-prefixed Java state or biome name.
 func (r *wireReader) text() string { return string(r.take(int(r.u16()))) }
 
-// fillChunk translates each section palette once, then assigns its block and biome indices.
+var zeroBlockIndices [8192]byte
+
+// fillColumn translates each section palette once, then assigns its block and biome indices.
 func fillColumn(pos world.ChunkPos, column *chunk.Column, t *translator, data []byte) (uint64, error) {
 	c := column.Chunk
 	r := wireReader{data: data}
@@ -245,12 +251,15 @@ func fillColumn(pos world.ChunkPos, column *chunk.Column, t *translator, data []
 	var fallback uint64
 	var snowyGround []cube.Pos
 	filled := &chunk.Column{Chunk: c}
+	var paletteBuffer [64]translatedState
+	var biomeBuffer [64]uint32
+	palette := paletteBuffer[:0]
 	for section := range sections {
 		count := int(r.u16())
 		if count < 1 || count > 4096 {
 			return 0, errors.New("invalid Steel block palette")
 		}
-		palette := make([]translatedState, count)
+		palette = slices.Grow(palette[:0], count)[:count]
 		for i := range palette {
 			state, def := r.text(), r.text()
 			flags := r.take(1)
@@ -266,10 +275,8 @@ func fillColumn(pos world.ChunkPos, column *chunk.Column, t *translator, data []
 		}
 		sub := chunk.NewSubChunk(t.air)
 		if len(palette) == 1 {
-			for i := 0; i < len(indices); i += 2 {
-				if binary.LittleEndian.Uint16(indices[i:]) != 0 {
-					return 0, errors.New("invalid Steel block index")
-				}
+			if !bytes.Equal(indices, zeroBlockIndices[:]) {
+				return 0, errors.New("invalid Steel block index")
 			}
 			state := palette[0]
 			if state.id != t.air {
@@ -324,7 +331,7 @@ func fillColumn(pos world.ChunkPos, column *chunk.Column, t *translator, data []
 		if count < 1 || count > 64 {
 			return 0, errors.New("invalid Steel biome palette")
 		}
-		biomes := make([]uint32, count)
+		biomes := biomeBuffer[:count]
 		for i := range biomes {
 			biomes[i] = t.biome(r.text())
 		}

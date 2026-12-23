@@ -32,3 +32,11 @@ func TestLocateStructure(t *testing.T) {
 		t.Fatalf("fortress in the overworld = %v, %v", ok, err)
 	}
 }
+
+func TestLocateSnowyVillage(t *testing.T) {
+	g := dimensionGenerator(t, world.Overworld)
+	pos, ok, err := g.LocateStructureContext(t.Context(), "village_snowy", 0, 0, 100, nil)
+	if err != nil || !ok || pos != (cube.Pos{5824, 0, -464}) {
+		t.Fatalf("snowy village = %v, %v, %v", pos, ok, err)
+	}
+}

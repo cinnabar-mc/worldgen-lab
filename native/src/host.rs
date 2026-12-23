@@ -1,14 +1,13 @@
 //! A bounded per-seed generation host with event-driven chunk completion.
 use crate::encoding::DESCRIPTORS;
-use crate::{region, stream};
+use crate::{region, stream, structures};
 use rustc_hash::FxHashMap;
 use std::collections::VecDeque;
-use std::sync::{Arc, LazyLock, Mutex, mpsc};
+use std::future::pending;
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, mpsc};
 use std::thread::JoinHandle;
 use std::time::Duration;
 use steel_core::bootstrap::init_globals;
-use steel_core::chunk::Chunk;
-use steel_core::chunk::section::{ChunkSection, Sections};
 use steel_core::entity::damage::DamageHistory;
 use steel_core::level_data::{GameTimeSource, WorldGenerationSettings};
 use steel_core::world::{World, WorldConfig, WorldStorageConfig};
@@ -20,9 +19,12 @@ use steel_registry::vanilla_dimension_types;
 use steel_utils::types::{Difficulty, GameType};
 use steel_utils::{BlockPos, Identifier};
 use steel_worldgen::biomes::BiomeSourceKind;
-use tokio::{runtime::Runtime, sync::mpsc as queue};
+use tokio::{
+    runtime::Runtime,
+    sync::{mpsc as queue, oneshot, watch},
+};
 
-static RUNTIME: LazyLock<Arc<Runtime>> = LazyLock::new(|| {
+pub(crate) static RUNTIME: LazyLock<Arc<Runtime>> = LazyLock::new(|| {
     Arc::new(
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -58,17 +60,19 @@ pub struct Context {
     pub(crate) cache_chunks: usize,
     pub(crate) deterministic: bool,
     generator: Arc<ChunkGeneratorType>,
+    starts: structures::Starts,
+    strongholds: OnceLock<Vec<u8>>,
     pool: Arc<rayon::ThreadPool>,
     jobs: queue::Sender<Option<Job>>,
     host: Mutex<Option<JoinHandle<()>>>,
 }
 
 /// One requested chunk and the channel that wakes its synchronous cgo caller.
-pub(crate) type ChunkBytes = Result<Arc<[u8]>, String>;
+pub(crate) type ChunkBytes = Result<Arc<Vec<u8>>, String>;
 
 pub(crate) struct Job {
     pub(crate) pos: (i32, i32),
-    pub(crate) reply: mpsc::SyncSender<ChunkBytes>,
+    pub(crate) reply: oneshot::Sender<ChunkBytes>,
 }
 
 impl Context {
@@ -120,6 +124,8 @@ impl Context {
         let (generator, pool) = initialized.recv().expect("Steel host initialization");
         Self {
             generator,
+            starts: structures::Starts::default(),
+            strongholds: OnceLock::new(),
             pool,
             workers,
             cache_chunks,
@@ -130,42 +136,34 @@ impl Context {
     }
 
     pub(crate) fn strongholds(&self) -> Vec<u8> {
-        self.pool.install(|| {
-            let id = Identifier::vanilla_static("stronghold");
-            let plan = self
-                .generator
-                .structure_generator()
-                .and_then(|g| g.locate_plan_for_structures(std::slice::from_ref(&id)))
-                .expect("missing stronghold placement");
-            let mut starts = Vec::new();
-            for candidate in plan.ring_candidates(BlockPos::new(0, 64, 0)) {
-                let sections = (0..24).map(|_| ChunkSection::new_empty()).collect();
-                let chunk = Chunk::new(
-                    Sections::from_owned(sections),
-                    candidate.chunk_pos,
-                    -64,
-                    384,
-                    std::sync::Weak::new(),
-                );
-                self.generator.create_structures(&chunk);
-                if let Some(pos) = chunk
-                    .structure_starts()
-                    .get(&id)
-                    .and_then(|s| s.placement_reference_pos())
-                {
-                    for coord in [pos.x(), pos.y(), pos.z()] {
-                        starts.extend_from_slice(&coord.to_ne_bytes());
+        self.strongholds
+            .get_or_init(|| {
+                let id = Identifier::vanilla_static("stronghold");
+                let plan = self
+                    .generator
+                    .structure_generator()
+                    .and_then(|g| g.locate_plan_for_structures(std::slice::from_ref(&id)))
+                    .expect("missing stronghold placement");
+                let mut starts = Vec::new();
+                for candidate in plan.ring_candidates(BlockPos::new(0, 64, 0)) {
+                    if let Some(pos) = self
+                        .generator
+                        .structure_start(candidate.chunk_pos, &id)
+                        .and_then(|s| s.placement_reference_pos())
+                    {
+                        for coord in [pos.x(), pos.y(), pos.z()] {
+                            starts.extend_from_slice(&coord.to_ne_bytes());
+                        }
                     }
                 }
-            }
-            starts
-        })
+                starts
+            })
+            .clone()
     }
 
     pub(crate) fn structure_pieces(&self, name: &str, cx: i32, cz: i32) -> Vec<u8> {
         assert!(cx.abs_diff(0) <= 1_800_000 && cz.abs_diff(0) <= 1_800_000);
-        self.pool
-            .install(|| crate::structures::pieces(&self.generator, name, cx, cz))
+        structures::pieces(&self.starts, &self.generator, name, cx, cz)
     }
 
     pub(crate) fn locate_structure(
@@ -175,11 +173,18 @@ impl Context {
         z: i32,
         radius: i32,
         skip: &[BlockPos],
-    ) -> Vec<u8> {
+        cancel: Option<&watch::Sender<bool>>,
+    ) -> Result<Vec<u8>, &'static str> {
         assert!(x.abs_diff(0) <= 29_000_000 && z.abs_diff(0) <= 29_000_000);
-        self.pool.install(|| {
-            crate::structures::locate(&self.generator, name, x, z, radius.clamp(0, 100), skip)
-        })
+        structures::locate(
+            &self.starts,
+            &self.generator,
+            name,
+            BlockPos::new(x, 0, z),
+            radius.clamp(0, 100),
+            skip,
+            cancel,
+        )
     }
 
     pub(crate) fn surface_biomes(
@@ -197,24 +202,45 @@ impl Context {
             .install(|| crate::biomes::surface(&self.generator, x, z, step, width, length))
     }
 
-    /// Waits on a completion channel; callers never poll or lock the scheduler.
-    pub(crate) fn generate(&self, cx: i32, cz: i32) -> Vec<u8> {
+    pub(crate) fn generate(
+        &self,
+        cx: i32,
+        cz: i32,
+        cancel: Option<&watch::Sender<bool>>,
+    ) -> Result<Arc<Vec<u8>>, String> {
         assert!(
             cx.abs_diff(0) <= 1_800_000 && cz.abs_diff(0) <= 1_800_000,
             "chunk outside supported world border"
         );
-        let (reply, result) = mpsc::sync_channel(1);
-        self.jobs
-            .blocking_send(Some(Job {
-                pos: (cx, cz),
-                reply,
-            }))
-            .expect("Steel host stopped");
-        result
-            .recv_timeout(Duration::from_secs(120))
-            .expect("Steel chunk generation timed out")
-            .unwrap_or_else(|error| panic!("{error}"))
-            .to_vec()
+        RUNTIME.block_on(async {
+            let generate = async {
+                let (reply, result) = oneshot::channel();
+                self.jobs
+                    .send(Some(Job {
+                        pos: (cx, cz),
+                        reply,
+                    }))
+                    .await
+                    .map_err(|_| "Steel host stopped".to_owned())?;
+                result.await.map_err(|_| "Steel host stopped".to_owned())?
+            };
+            tokio::select! {
+                biased;
+                () = when_cancelled(cancel) => Err("Steel chunk generation cancelled".to_owned()),
+                result = tokio::time::timeout(Duration::from_secs(120), generate) => {
+                    result.unwrap_or_else(|_| Err("Steel chunk generation timed out".to_owned()))
+                }
+            }
+        })
+    }
+}
+
+pub(crate) async fn when_cancelled(cancel: Option<&watch::Sender<bool>>) {
+    match cancel {
+        Some(cancel) => {
+            let _ = cancel.subscribe().wait_for(|value| *value).await;
+        }
+        None => pending().await,
     }
 }
 
@@ -237,10 +263,13 @@ async fn serve(
     mut jobs: queue::Receiver<Option<Job>>,
     cache_chunks: usize,
 ) {
-    let mut cache: FxHashMap<(i32, i32), Arc<[u8]>> = FxHashMap::default();
+    let mut cache: FxHashMap<(i32, i32), Arc<Vec<u8>>> = FxHashMap::default();
     let mut order = VecDeque::new();
     let mut regions: VecDeque<((i32, i32), region::Outputs)> = VecDeque::new();
     while let Some(Some(job)) = jobs.recv().await {
+        if job.reply.is_closed() {
+            continue;
+        }
         if let Some(bytes) = cache.get(&job.pos) {
             let _ = job.reply.send(Ok(Arc::clone(bytes)));
             continue;

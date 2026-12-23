@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/cinnabar-mc/worldgen-lab/generator"
-	"github.com/df-mc/dragonfly/server/block/cube"
 	"github.com/df-mc/dragonfly/server/world"
 	"github.com/df-mc/dragonfly/server/world/chunk"
 )
@@ -25,8 +24,10 @@ func main() {
 	workers := flag.Int("workers", generator.DefaultWorkers(), "Go chunk workers and native Rayon threads")
 	cache := flag.Int("cache-chunks", 0, "served-output cache limit (zero uses generator default)")
 	count := flag.Int("chunks", 30000, "number of unique chunks")
-	pattern := flag.String("pattern", "line", "chunk layout: grid, line or player")
-	radius := flag.Int("radius", 8, "player view radius in chunks")
+	pattern := flag.String("pattern", "line", "chunk layout: grid, line, disc or player")
+	radius := flag.Int("radius", 8, "view radius in chunks")
+	dimension := flag.String("dimension", "overworld", "overworld, nether or end")
+	point := flag.Int64("point-seed", 42, "random seed for the distant disc center")
 	speed := flag.Float64("speed", 5.6, "player speed in blocks/s (sprint 5.6, elytra 33)")
 	duration := flag.Float64("seconds", 30, "player movement duration")
 	budget := flag.Int("budget", 32, "player chunk requests per 50 ms tick")
@@ -37,21 +38,38 @@ func main() {
 	if *loadWorkers == 0 {
 		*loadWorkers = *workers
 	}
-	if *workers < 1 || *count < 1 || !slices.Contains([]string{"grid", "line", "player"}, *pattern) || *progress < 0 ||
+	if *workers < 1 || *count < 1 || !slices.Contains([]string{"grid", "line", "disc", "player"}, *pattern) || *progress < 0 ||
 		*radius < 1 || *speed < 0 || *duration <= 0 || *budget < 1 || *loadWorkers < 1 {
 		slog.Error("invalid arguments")
 		os.Exit(1)
 	}
-	gen, err := (generator.Config{Workers: *workers, CacheChunks: *cache}).New(context.Background(), *seed, slog.Default())
+	dim, ok := map[string]world.Dimension{"overworld": world.Overworld, "nether": world.Nether, "end": world.End}[*dimension]
+	if !ok {
+		slog.Error("invalid dimension", "dimension", *dimension)
+		os.Exit(1)
+	}
+	gen, err := (generator.Config{Dimension: dim, Workers: *workers, CacheChunks: *cache}).New(context.Background(), *seed, slog.Default())
 	if err != nil {
 		slog.Error("open generator", "error", err)
 		os.Exit(1)
 	}
 	world.DefaultBlockRegistry.Finalize()
+	if *pattern == "disc" {
+		result := generateDisc(gen, dim, *workers, *radius, *point)
+		if err = gen.Close(); err != nil {
+			slog.Error("close generator", "error", err)
+			os.Exit(1)
+		}
+		if err = json.NewEncoder(os.Stdout).Encode(result); err != nil {
+			slog.Error("encode benchmark", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if *pattern == "player" {
 		opts := playerOptions{*radius, *speed, time.Duration(*duration * float64(time.Second)), *budget, *loadWorkers}
 		result := simulatePlayer(opts, func(pos world.ChunkPos) {
-			gen.GenerateChunk(pos, chunk.New(world.DefaultBlockRegistry, cube.Range{-64, 319}))
+			gen.GenerateChunk(pos, chunk.New(world.DefaultBlockRegistry, dim.Range()))
 		})
 		if err = gen.Close(); err != nil {
 			slog.Error("close generator", "error", err)
@@ -74,7 +92,7 @@ func main() {
 	for range *workers {
 		wg.Go(func() {
 			for i := range jobs {
-				c := chunk.New(world.DefaultBlockRegistry, cube.Range{-64, 319})
+				c := chunk.New(world.DefaultBlockRegistry, dim.Range())
 				pos := world.ChunkPos{int32(i % 64), int32(i / 64)}
 				if *pattern == "line" {
 					pos = world.ChunkPos{int32(i), 0}

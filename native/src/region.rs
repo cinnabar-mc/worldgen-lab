@@ -12,7 +12,7 @@ use steel_core::worldgen::ChunkGeneratorType;
 use steel_utils::ChunkPos;
 
 pub(crate) const WIDTH: i32 = 128;
-pub(crate) type Outputs = Vec<Arc<[u8]>>;
+pub(crate) type Outputs = Vec<Arc<Vec<u8>>>;
 
 /// Generates one fixed X-aligned region, including every upstream dependency.
 pub(crate) async fn generate(
@@ -57,7 +57,7 @@ async fn fill(
                 let Some(chunk) = holder.try_chunk(ChunkStatus::Full) else {
                     return Err("Full chunk disappeared before encoding".to_owned());
                 };
-                Ok(Arc::<[u8]>::from(encode(chunk)))
+                Ok(Arc::new(encode(chunk)))
             })
             .collect()
     })

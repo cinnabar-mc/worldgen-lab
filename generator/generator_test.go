@@ -315,11 +315,12 @@ func TestDeterministicGenerationOrder(t *testing.T) {
 			if err := g.Generate(context.Background(), pos, c); err != nil {
 				t.Fatal(err)
 			}
-			data, err := g.native.generate(pos[0], pos[1])
+			data, err := g.native.generate(t.Context(), pos[0], pos[1])
 			if err != nil {
 				t.Fatal(err)
 			}
-			hash := [2][32]byte{sha256.Sum256(data), chunkHash(c)}
+			hash := [2][32]byte{sha256.Sum256(data.bytes()), chunkHash(c)}
+			data.free()
 			if previous, exists := want[pos]; exists && previous != hash {
 				t.Fatalf("%v changed in run %d at request %d", pos, run, i)
 			}

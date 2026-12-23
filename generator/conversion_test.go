@@ -251,11 +251,12 @@ func BenchmarkFillGeneratedChunk(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	data, err := g.native.generate(0, 0)
+	data, err := g.native.generate(b.Context(), 0, 0)
 	if err != nil {
 		b.Fatal(err)
 	}
-	benchmarkFillChunk(b, tr, data)
+	defer data.free()
+	benchmarkFillChunk(b, tr, data.bytes())
 }
 
 // benchmarkFillChunk measures fresh-column allocation and conversion using already prepared bytes.

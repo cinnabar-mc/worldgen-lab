@@ -9,36 +9,39 @@ use host::{Context, Dimension};
 use rustc_hash::FxHashMap as HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
+use tokio::sync::watch;
 
 static CONTEXTS: LazyLock<Mutex<HashMap<(Dimension, i64), Weak<Context>>>> =
     LazyLock::new(Mutex::default);
 /// Rust-owned bytes; callers must release them once using steel_buffer_free.
 #[repr(C)]
 pub struct Buffer {
-    pub data: *mut u8,
+    pub data: *const u8,
     pub len: usize,
+    owner: *const Vec<u8>,
     pub failed: u8,
 }
 
 impl Buffer {
-    /// Transfers a byte slice to the C caller.
-    fn new(data: Vec<u8>, failed: bool) -> Self {
-        let mut bytes = data.into_boxed_slice();
-        let result = Self {
-            data: bytes.as_mut_ptr(),
+    fn new(bytes: Arc<Vec<u8>>, failed: bool) -> Self {
+        Self {
+            data: bytes.as_ptr(),
             len: bytes.len(),
+            owner: Arc::into_raw(bytes),
             failed: u8::from(failed),
-        };
-        std::mem::forget(bytes);
-        result
+        }
     }
 }
 
-/// Contains a panic inside Rust and returns its text as an error buffer.
 fn guarded(f: impl FnOnce() -> Vec<u8>) -> Buffer {
+    guarded_result(|| Ok(Arc::new(f())))
+}
+
+fn guarded_result(f: impl FnOnce() -> Result<Arc<Vec<u8>>, String>) -> Buffer {
     match catch_unwind(AssertUnwindSafe(f)) {
-        Ok(bytes) => Buffer::new(bytes, false),
-        Err(error) => Buffer::new(host::panic_message(error).into_bytes(), true),
+        Ok(Ok(bytes)) => Buffer::new(bytes, false),
+        Ok(Err(error)) => Buffer::new(Arc::new(error.into_bytes()), true),
+        Err(error) => Buffer::new(Arc::new(host::panic_message(error).into_bytes()), true),
     }
 }
 
@@ -110,8 +113,28 @@ pub unsafe extern "C" fn steel_generate_chunk(
     handle: *const Arc<Context>,
     cx: i32,
     cz: i32,
+    cancel: *const watch::Sender<bool>,
 ) -> Buffer {
-    guarded(|| unsafe { (&*handle).generate(cx, cz) })
+    guarded_result(|| unsafe { (&*handle).generate(cx, cz, cancel.as_ref()) })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn steel_cancel_new() -> *mut watch::Sender<bool> {
+    Box::into_raw(Box::new(watch::channel(false).0))
+}
+
+/// # Safety
+/// The token must remain valid through this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn steel_cancel_request(token: *const watch::Sender<bool>) {
+    unsafe { (&*token).send_replace(true) };
+}
+
+/// # Safety
+/// The token must have no concurrent users and must only be freed once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn steel_cancel_free(token: *mut watch::Sender<bool>) {
+    unsafe { drop(Box::from_raw(token)) };
 }
 
 /// # Safety
@@ -151,8 +174,9 @@ pub unsafe extern "C" fn steel_locate_structure(
     radius: i32,
     skip: *const u8,
     skip_len: usize,
+    cancel: *const watch::Sender<bool>,
 ) -> Buffer {
-    guarded(|| unsafe {
+    guarded_result(|| unsafe {
         let name = std::str::from_utf8(std::slice::from_raw_parts(name, len))
             .expect("structure name is not UTF-8");
         let skip = if skip_len == 0 {
@@ -166,7 +190,10 @@ pub unsafe extern "C" fn steel_locate_structure(
                 })
                 .collect()
         };
-        (&*handle).locate_structure(name, x, z, radius, &skip)
+        (&*handle)
+            .locate_structure(name, x, z, radius, &skip, cancel.as_ref())
+            .map(Arc::new)
+            .map_err(str::to_owned)
     })
 }
 
@@ -202,9 +229,6 @@ pub unsafe extern "C" fn steel_context_free(handle: *mut Arc<Context>) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn steel_buffer_free(buffer: Buffer) {
     unsafe {
-        drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(
-            buffer.data,
-            buffer.len,
-        )));
+        drop(Arc::from_raw(buffer.owner));
     }
 }

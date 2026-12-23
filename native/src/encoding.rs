@@ -1,7 +1,7 @@
 //! Versioned section palettes for the C interface, independent of registry numbering.
 use rustc_hash::FxHashMap as HashMap;
 use std::sync::LazyLock;
-use steel_core::chunk::Chunk;
+use steel_core::chunk::{Chunk, paletted_container::PalettedContainer};
 use steel_registry::blocks::block_state_ext::BlockStateExt;
 use steel_registry::{REGISTRY, RegistryExt};
 use steel_utils::BlockStateId;
@@ -66,41 +66,36 @@ pub(crate) fn encode(chunk: &Chunk) -> Vec<u8> {
     let section_count = u16::try_from(sections.sections.len()).expect("section count");
     out.extend_from_slice(&min_y.to_le_bytes());
     out.extend_from_slice(&section_count.to_le_bytes());
-    // Y-then-Z-then-X order across the whole chunk, so each section is one contiguous slice.
-    let mut blocks = vec![BlockStateId::default(); sections.sections.len() * 4096];
-    let mut column = Vec::new();
-    for z in 0..16 {
-        for x in 0..16 {
-            sections.read_column_into(x, z, &mut column);
-            for (y, id) in column.iter().enumerate() {
-                blocks[(y * 16 + z) * 16 + x] = *id;
-            }
-        }
-    }
-    for (holder, states) in sections.sections.iter().zip(blocks.chunks_exact(4096)) {
+    let mut palette = Vec::new();
+    let mut lookup = HashMap::default();
+    let mut indices = Vec::with_capacity(8192);
+    for holder in &sections.sections {
         let section = holder.read();
-        let (palette, indices) = if states.iter().all(|id| *id == states[0]) {
-            (vec![states[0]], vec![0_u16; 4096])
-        } else {
-            let mut palette = Vec::new();
-            let mut lookup = HashMap::default();
-            let indices = states
-                .iter()
-                .map(|id| {
-                    *lookup.entry(id.0).or_insert_with(|| {
-                        palette.push(*id);
-                        (palette.len() - 1) as u16
-                    })
-                })
-                .collect::<Vec<_>>();
-            (palette, indices)
-        };
-        out.extend_from_slice(&(palette.len() as u16).to_le_bytes());
-        for id in palette {
-            out.extend_from_slice(&DESCRIPTORS[usize::from(id.0)]);
-        }
-        for index in indices {
-            out.extend_from_slice(&index.to_le_bytes());
+        match section.states() {
+            PalettedContainer::Homogeneous(id) => {
+                out.extend_from_slice(&1_u16.to_le_bytes());
+                out.extend_from_slice(&DESCRIPTORS[usize::from(id.0)]);
+                out.resize(out.len() + 8192, 0);
+            }
+            states => {
+                palette.clear();
+                lookup.clear();
+                indices.clear();
+                for i in 0..4096 {
+                    let id = states.get_at_index(i);
+                    let index = *lookup.entry(id).or_insert_with(|| {
+                        let index = palette.len() as u16;
+                        palette.push(id);
+                        index
+                    });
+                    indices.extend_from_slice(&index.to_le_bytes());
+                }
+                out.extend_from_slice(&(palette.len() as u16).to_le_bytes());
+                for id in &palette {
+                    out.extend_from_slice(&DESCRIPTORS[usize::from(id.0)]);
+                }
+                out.extend_from_slice(&indices);
+            }
         }
         let mut palette = Vec::new();
         let mut lookup = HashMap::default();

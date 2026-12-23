@@ -28,6 +28,8 @@ func TestStateBlockEntities(t *testing.T) {
 		"minecraft:potted_cactus":                                  plant("minecraft:cactus", map[string]any{"age": int32(0)}),
 		"minecraft:potted_spruce_sapling":                          plant("minecraft:spruce_sapling", map[string]any{"age_bit": byte(0)}),
 		"minecraft:potted_bamboo":                                  plant("minecraft:bamboo", map[string]any{"age_bit": byte(0), "bamboo_leaf_size": "no_leaves", "bamboo_stalk_thickness": "thin"}),
+		"minecraft:oxidized_copper_golem_statue[copper_golem_pose=sitting,facing=east,waterlogged=false]": {"id": "CopperGolemStatue", "Pose": int32(1)},
+		"minecraft:waxed_copper_golem_statue[copper_golem_pose=star,facing=east,waterlogged=false]":       {"id": "CopperGolemStatue", "Pose": int32(3)},
 	} {
 		if got := tr.stateBlockEntity(java); !reflect.DeepEqual(got, want) {
 			t.Errorf("%s has block entity %#v, want %#v", java, got, want)
@@ -69,6 +71,35 @@ func TestConvertTemplateBlockEntities(t *testing.T) {
 			"components": map[string]any{"minecraft:potion_contents": map[string]any{"potion": "minecraft:strong_healing"}},
 		}}}, map[string]any{"id": "BrewingStand", "Items": []any{
 			map[string]any{"Slot": byte(3), "Name": "minecraft:potion", "Damage": int16(22), "Count": byte(1), "WasPickedUp": byte(0)},
+		}}},
+		{"minecraft:furnace", map[string]any{"Items": []any{
+			map[string]any{"Slot": byte(1), "id": "minecraft:wooden_shovel", "count": int32(1)},
+			map[string]any{"Slot": byte(2), "id": "minecraft:deepslate", "count": int32(24)},
+		}}, map[string]any{"id": "Furnace", "Items": []any{
+			map[string]any{"Slot": byte(1), "Name": "minecraft:wooden_shovel", "Count": byte(1), "Damage": int16(0)},
+			map[string]any{"Slot": byte(2), "Name": "minecraft:deepslate", "Count": byte(24), "Damage": int16(0)},
+		}}},
+		{"minecraft:chest", map[string]any{"Items": []any{map[string]any{
+			"Slot": byte(10), "id": "minecraft:iron_axe", "count": int32(1), "components": map[string]any{"minecraft:enchantments": map[string]any{"minecraft:efficiency": int32(1)}},
+		}}}, map[string]any{"id": "Chest", "Items": []any{map[string]any{
+			"Slot": byte(10), "Name": "minecraft:iron_axe", "Count": byte(1), "Damage": int16(0),
+			"tag": map[string]any{"ench": []any{map[string]any{"id": int16(15), "lvl": int16(1)}}},
+		}}}},
+		{"minecraft:trapped_chest", map[string]any{"Items": []any{map[string]any{
+			"Slot": byte(11), "id": "minecraft:ender_pearl", "count": int32(1),
+		}}}, map[string]any{"id": "Chest", "Items": []any{map[string]any{
+			"Slot": byte(11), "Name": "minecraft:ender_pearl", "Count": byte(1), "Damage": int16(0),
+		}}}},
+		{"minecraft:dispenser", map[string]any{"Items": []any{map[string]any{
+			"Slot": byte(4), "id": "minecraft:water_bucket", "count": int32(1),
+		}}}, map[string]any{"id": "Dispenser", "Items": []any{map[string]any{
+			"Slot": byte(4), "Name": "minecraft:water_bucket", "Count": byte(1), "Damage": int16(0),
+		}}}},
+		{"minecraft:comparator", map[string]any{"OutputSignal": int32(7)}, map[string]any{"id": "Comparator", "OutputSignal": int32(7)}},
+		{"minecraft:vault", map[string]any{"config": map[string]any{
+			"key_item": map[string]any{"id": "minecraft:ominous_trial_key", "count": int32(1)}, "loot_table": "minecraft:chests/trial_chambers/reward_ominous",
+		}}, map[string]any{"id": "Vault", "config": map[string]any{
+			"key_item": map[string]any{"Name": "minecraft:ominous_trial_key", "Count": byte(1), "Damage": int16(0)}, "loot_table": "loot_tables/chests/trial_chambers/reward_ominous.json",
 		}}},
 		{"minecraft:decorated_pot", map[string]any{"sherds": map[string]any{
 			"back": compound("minecraft:flow_pottery_sherd"), "front": compound("minecraft:brick"),

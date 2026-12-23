@@ -285,6 +285,23 @@ func appendCompound(t *testing.T, data []byte, java map[string]any) []byte {
 	return append(data, payload[3:]...)
 }
 
+func TestHopperTranslationPreservesLock(t *testing.T) {
+	tr := conversionTranslator(t)
+	for _, test := range []struct {
+		state  string
+		locked bool
+	}{
+		{"minecraft:hopper[enabled=true,facing=down]", false},
+		{"minecraft:hopper[enabled=false,facing=down]", true},
+	} {
+		id, ok := tr.lookup(test.state)
+		name, props, _ := tr.registry.RuntimeIDToState(id)
+		if !ok || name != "minecraft:hopper" || props["toggle_bit"] != test.locked {
+			t.Errorf("%s mapped to %v %v, want hopper with toggle_bit=%v", test.state, name, props, test.locked)
+		}
+	}
+}
+
 func TestFillColumnDecodesBlockEntities(t *testing.T) {
 	data, _ := biomeColumnData(conversionSections("uniform"))
 	data[3] = '6'
@@ -297,9 +314,9 @@ func TestFillColumnDecodesBlockEntities(t *testing.T) {
 		{"minecraft:vault", loot},
 		{"minecraft:barrel", loot},
 		{"minecraft:chest", map[string]any{"Items": []any{}}},
-		{"minecraft:spawner", map[string]any{"SpawnData": map[string]any{"entity": map[string]any{"id": "minecraft:blaze"}}}},
+		{"minecraft:spawner", map[string]any{"SpawnData": map[string]any{"entity": map[string]any{"id": "minecraft:blaze"}}, "Delay": int16(0), "SpawnCount": int16(4)}},
 		{"minecraft:end_gateway", map[string]any{"exit_portal": [3]int32{100, 50, 0}, "ExactTeleport": byte(1)}},
-		{"minecraft:trial_spawner", map[string]any{"normal_config": "minecraft:trial_chamber/small_melee/baby_zombie/normal"}},
+		{"minecraft:trial_spawner", map[string]any{"normal_config": "minecraft:trial_chamber/small_melee/baby_zombie/normal", "ominous_config": "minecraft:trial_chamber/small_melee/baby_zombie/ominous"}},
 	}
 	data = binary.LittleEndian.AppendUint16(data, uint16(len(entities)))
 	for i, e := range entities {
@@ -321,9 +338,9 @@ func TestFillColumnDecodesBlockEntities(t *testing.T) {
 	want := []chunk.BlockEntity{
 		{Pos: cube.Pos{-1463, 53, -448}, Data: map[string]any{"id": "Chest", "LootTable": table, "LootTableSeed": int32(28723)}},
 		{Pos: cube.Pos{-1463, 53, -446}, Data: map[string]any{"id": "Barrel", "LootTable": table, "LootTableSeed": int32(28723)}},
-		{Pos: cube.Pos{-1463, 53, -444}, Data: map[string]any{"id": "MobSpawner", "EntityIdentifier": "minecraft:blaze", "Delay": int16(20)}},
+		{Pos: cube.Pos{-1463, 53, -444}, Data: map[string]any{"id": "MobSpawner", "EntityIdentifier": "minecraft:blaze", "Delay": int16(0), "SpawnCount": int16(4)}},
 		{Pos: cube.Pos{-1463, 53, -443}, Data: map[string]any{"id": "EndGateway", "ExitPortal": []int32{100, 50, 0}, "Age": int32(0)}},
-		{Pos: cube.Pos{-1463, 53, -442}, Data: map[string]any{"id": "TrialSpawner", "EntityIdentifier": "minecraft:zombie", "IsBaby": byte(1), "normal_config": "minecraft:trial_chamber/small_melee/baby_zombie/normal"}},
+		{Pos: cube.Pos{-1463, 53, -442}, Data: map[string]any{"id": "TrialSpawner", "EntityIdentifier": "minecraft:zombie", "IsBaby": byte(1), "normal_config": "minecraft:trial_chamber/small_melee/baby_zombie/normal", "ominous_config": "minecraft:trial_chamber/small_melee/baby_zombie/ominous"}},
 	}
 	if !reflect.DeepEqual(column.BlockEntities, want) {
 		t.Fatalf("decoded block entities = %v, want %v", column.BlockEntities, want)

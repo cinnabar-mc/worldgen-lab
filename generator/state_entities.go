@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/df-mc/dragonfly/server/item"
+	"github.com/df-mc/dragonfly/server/item/enchantment"
 	"github.com/df-mc/dragonfly/server/world/chunk"
 )
 
@@ -50,6 +52,13 @@ func (t *translator) stateBlockEntity(java string) map[string]any {
 	if plant, ok := strings.CutPrefix(name, "potted_"); ok {
 		if block := t.pottedPlant(plant); block != nil {
 			return map[string]any{"id": "FlowerPot", "PlantBlock": block}
+		}
+	}
+	if strings.HasSuffix(name, "copper_golem_statue") {
+		_, after, _ := strings.Cut(java, "copper_golem_pose=")
+		pose, _, _ := strings.Cut(after, ",")
+		if index := slices.Index([]string{"standing", "sitting", "running", "star"}, pose); index >= 0 {
+			return map[string]any{"id": "CopperGolemStatue", "Pose": int32(index)}
 		}
 	}
 	if strings.HasSuffix(name, "_skull") || strings.HasSuffix(name, "_head") {
@@ -140,6 +149,37 @@ func convertBrewingStand(java map[string]any) (map[string]any, bool) {
 		}
 	}
 	return map[string]any{"id": "BrewingStand", "Items": items}, len(items) > 0
+}
+
+func convertTemplateInventory(java map[string]any) []any {
+	stacks, _ := java["Items"].([]any)
+	var items []any
+	for _, raw := range stacks {
+		stack, _ := raw.(map[string]any)
+		slot, ok := stack["Slot"].(byte)
+		if converted := convertTemplateItem(stack); ok && converted != nil {
+			converted["Slot"] = slot
+			items = append(items, converted)
+		}
+	}
+	return items
+}
+
+func convertTemplateItem(java map[string]any) map[string]any {
+	name, _ := java["id"].(string)
+	count, _ := java["count"].(int32)
+	if name == "" || count < 1 || count > 255 {
+		return nil
+	}
+	stack := map[string]any{"Name": name, "Damage": int16(0), "Count": byte(count)}
+	components, _ := java["components"].(map[string]any)
+	enchantments, _ := components["minecraft:enchantments"].(map[string]any)
+	if level, _ := enchantments["minecraft:efficiency"].(int32); level > 0 {
+		if id, ok := item.EnchantmentID(enchantment.Efficiency); ok {
+			stack["tag"] = map[string]any{"ench": []any{map[string]any{"id": int16(id), "lvl": int16(level)}}}
+		}
+	}
+	return stack
 }
 
 func potSherds(java map[string]any) []any {

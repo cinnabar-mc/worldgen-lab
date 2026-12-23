@@ -56,6 +56,7 @@ var structureActors = map[string]struct {
 	"minecraft:pig":             {identifier: "minecraft:pig"},
 	"minecraft:piglin":          {"minecraft:piglin", convertPiglin},
 	"minecraft:piglin_brute":    {identifier: "minecraft:piglin_brute"},
+	"minecraft:pillager":        {"minecraft:pillager", convertPillager},
 	"minecraft:sheep":           {"minecraft:sheep", convertSheep},
 	"minecraft:shulker":         {identifier: "minecraft:shulker"},
 	"minecraft:villager":        {"minecraft:villager_v2", convertVillager},
@@ -117,6 +118,14 @@ func convertPiglin(java, bedrock map[string]any) {
 	}
 }
 
+func convertPillager(java, bedrock map[string]any) {
+	bedrock["Mainhand"] = []any{map[string]any{"Name": "minecraft:crossbow", "Count": byte(1), "Damage": int16(0)}}
+	if java["PatrolLeader"] == byte(1) {
+		bedrock["Variant"] = int32(1)
+		bedrock["definitions"] = []string{"+minecraft:pillager", "+minecraft:ranged_attack", "+minecraft:illager_squad_captain"}
+	}
+}
+
 func convertSheep(java, bedrock map[string]any) {
 	colour, _ := java["Color"].(byte)
 	bedrock["Color"] = colour
@@ -167,6 +176,9 @@ func (r *wireReader) readActors(pos world.ChunkPos, column *chunk.Column) error 
 			"Pos":        []float32{float32(at[0]), float32(at[1]), float32(at[2])},
 			"Yaw":        yaw,
 			"Persistent": byte(1),
+		}
+		if surface, ok := java["Surface"].(byte); ok {
+			bedrock["Surface"] = surface
 		}
 		if age, _ := java["Age"].(int32); age < 0 {
 			bedrock["Age"], bedrock["IsBaby"] = age, byte(1)

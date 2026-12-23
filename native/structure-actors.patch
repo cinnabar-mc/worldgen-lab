@@ -177,7 +177,7 @@ index 258a73667fb5cd77539f185736018c855dc54a76..142fd514e55812a52670d75abbcbc47f
 +        &NbtCompound::new(),
 +    );
 diff --git a/steel-core/src/worldgen/structure/piece_placer/pool_element.rs b/steel-core/src/worldgen/structure/piece_placer/pool_element.rs
-index 9d1d9a532c58c841f298bb8fe49c48906ffbd362..c7407de2b1655d39d32f6a878f0bdbe049ca89e0 100644
+index 9d1d9a532c58c841f298bb8fe49c48906ffbd362..97af86027b9a9dc00b10c3ddf338570ff6c56c2f 100644
 --- a/steel-core/src/worldgen/structure/piece_placer/pool_element.rs
 +++ b/steel-core/src/worldgen/structure/piece_placer/pool_element.rs
 @@ -0,0 +1,3 @@
@@ -187,10 +187,15 @@ index 9d1d9a532c58c841f298bb8fe49c48906ffbd362..c7407de2b1655d39d32f6a878f0bdbe0
 @@ -4 +7 @@ use steel_registry::template_pool::{PoolElement, ProcessorList, Projection};
 -use steel_registry::{Registry, RegistryExt};
 +use steel_registry::{Registry, RegistryExt, vanilla_entities};
-@@ -144 +147 @@ impl StructurePiecePlacer {
+@@ -6 +9 @@ use steel_utils::random::worldgen_random::WorldgenRandom;
+-use steel_utils::{BlockPos, BoundingBox, Identifier, Rotation};
++use steel_utils::{BlockPos, BoundingBox, Identifier, Rotation, WorldAabb};
+@@ -7,0 +11 @@ use steel_utils::{BlockPos, BoundingBox, Identifier, Rotation};
++use crate::behavior::{BLOCK_BEHAVIORS, BlockCollisionContext};
+@@ -144 +148 @@ impl StructurePiecePlacer {
 -        template.place_in_world(
 +        let placed = template.place_in_world(
-@@ -152 +155,51 @@ impl StructurePiecePlacer {
+@@ -152 +156,73 @@ impl StructurePiecePlacer {
 -        )
 +        );
 +        if placed
@@ -224,12 +229,34 @@ index 9d1d9a532c58c841f298bb8fe49c48906ffbd362..c7407de2b1655d39d32f6a878f0bdbe0
 +                settings.rotation_pivot,
 +            );
 +            let pos = position.offset(offset.x(), offset.y(), offset.z());
-+            if !settings.bounding_box.contains_blockpos(pos) || !region.block_state(pos).is_air() {
++            if !settings.bounding_box.contains_blockpos(pos) {
 +                continue;
 +            }
 +
-+            let actor_pos = DVec3::new(f64::from(pos.x()), f64::from(pos.y()), f64::from(pos.z()));
++            let (x, y, z) = pos.get_bottom_center();
++            let dimensions = vanilla_entities::PILLAGER.dimensions;
++            let hitbox = WorldAabb::entity_box(
++                x,
++                y,
++                z,
++                f64::from(dimensions.half_width()),
++                f64::from(dimensions.height),
++            );
++            if (pos.y() - 1..hitbox.max_y().ceil() as i32).any(|y| {
++                let block_pos = BlockPos::new(pos.x(), y, pos.z());
++                let state = region.block_state(block_pos);
++                BLOCK_BEHAVIORS
++                    .get_behavior(state.get_block())
++                    .get_collision_boxes(state, region, block_pos, BlockCollisionContext::empty())
++                    .iter()
++                    .any(|shape| hitbox.intersects(shape.at_block(block_pos)))
++            }) {
++                continue;
++            }
++
++            let actor_pos = DVec3::new(x, y, z);
 +            let mut data = NbtCompound::new();
++            data.insert("Surface", 0_i8);
 +            if captain {
 +                data.insert("PatrolLeader", 1_i8);
 +            }
@@ -265,7 +292,7 @@ index f51fdfdc2b6e6784835e71e1adb3c871a83e645a..915fa41039c130a8a8975561709d4def
 +    }
 +
 diff --git a/steel-core/src/worldgen/structure/piece_placer/swamp_hut.rs b/steel-core/src/worldgen/structure/piece_placer/swamp_hut.rs
-index 240f5dd0f041a5398ab1cf6ba260699188f51f95..8fe6eba6c323c8f5b0001775bc83b3312bd00639 100644
+index 240f5dd0f041a5398ab1cf6ba260699188f51f95..0a76a015f913e8b52e7cb4e2c48d239e8d3c8aed 100644
 --- a/steel-core/src/worldgen/structure/piece_placer/swamp_hut.rs
 +++ b/steel-core/src/worldgen/structure/piece_placer/swamp_hut.rs
 @@ -1,0 +2 @@ use glam::DVec3;
@@ -279,19 +306,29 @@ index 240f5dd0f041a5398ab1cf6ba260699188f51f95..8fe6eba6c323c8f5b0001775bc83b331
 +        2,
 +        6,
 +    );
-@@ -101,0 +109,10 @@ fn spawn_swamp_hut_mob(
-+    let entity_pos = DVec3::new(
-+        f64::from(pos.x()) + 0.5,
-+        f64::from(pos.y()),
-+        f64::from(pos.z()) + 0.5,
-+    );
+@@ -102,10 +109,10 @@ fn spawn_swamp_hut_mob(
+-    let Some(entity) = StructurePiecePlacer::create_mob(
+-        entity_type,
+-        DVec3::new(
+-            f64::from(pos.x()) + 0.5,
+-            f64::from(pos.y()),
+-            f64::from(pos.z()) + 0.5,
+-        ),
+-        placer.weak_world(),
+-        true,
+-    ) else {
++    let entity_pos = DVec3::from(pos.get_bottom_center());
 +    let mut nbt = NbtCompound::new();
++    nbt.insert("Surface", 1_i8);
 +    if entity_type.key == vanilla_entities::CAT.key {
 +        nbt.insert("variant", "minecraft:all_black");
 +    }
 +    placer.record_structure_actor(entity_type, entity_pos, &nbt);
++    let Some(entity) =
++        StructurePiecePlacer::create_mob(entity_type, entity_pos, placer.weak_world(), true)
++    else {
 diff --git a/steel-core/src/worldgen/structure/piece_placer/template_piece.rs b/steel-core/src/worldgen/structure/piece_placer/template_piece.rs
-index 4b5542bec6f48ecc996697a44336c21579f8e4f2..27bb23fd3dfbaf50b44d43352754c4b71451224e 100644
+index 4b5542bec6f48ecc996697a44336c21579f8e4f2..e7b7fbe19640020dab3718784ad9e77081891ec9 100644
 --- a/steel-core/src/worldgen/structure/piece_placer/template_piece.rs
 +++ b/steel-core/src/worldgen/structure/piece_placer/template_piece.rs
 @@ -395,0 +396,6 @@ impl StructurePiecePlacer {
@@ -324,14 +361,13 @@ index 4b5542bec6f48ecc996697a44336c21579f8e4f2..27bb23fd3dfbaf50b44d43352754c4b7
 +            0.0,
 +            &nbt,
 +        );
-@@ -609,0 +637,6 @@ impl StructurePiecePlacer {
-+        region.record_structure_actor(
-+            entity_type,
-+            entity_pos + DVec3::new(0.5, 0.0, 0.5),
-+            0.0,
-+            &NbtCompound::new(),
-+        );
-@@ -729,13 +762 @@ impl StructurePiecePlacer {
+@@ -609 +636,4 @@ impl StructurePiecePlacer {
+-        let entity_pos = DVec3::new(f64::from(pos.x()), f64::from(pos.y()), f64::from(pos.z()));
++        let entity_pos = DVec3::from(pos.get_bottom_center());
++        let mut nbt = NbtCompound::new();
++        nbt.insert("Surface", 1_i8);
++        region.record_structure_actor(entity_type, entity_pos, 0.0, &nbt);
+@@ -729,13 +759 @@ impl StructurePiecePlacer {
 -        if positional_random.next_f32() >= 0.5 {
 -            return;
 -        }
@@ -346,7 +382,7 @@ index 4b5542bec6f48ecc996697a44336c21579f8e4f2..27bb23fd3dfbaf50b44d43352754c4b7
 -        }
 -        if !region.block_state(pos).is_air() {
 +        if positional_random.next_f32() > 0.5 {
-@@ -746,2 +767,18 @@ impl StructurePiecePlacer {
+@@ -746,2 +764,18 @@ impl StructurePiecePlacer {
 -        let state = Self::dried_ghast_state(registry, rotation);
 -        let _ = region.set_block_state(pos, state, Self::TEMPLATE_UPDATE_FLAGS);
 +        let x = fossil_box.min_x() + positional_random.next_i32_bounded(fossil_box.width());
@@ -375,13 +411,21 @@ index 6500699c56800f9225a2ce403c99453920ad0ed0..077732d8fc592731dd165d917d9fdc8f
 -                0.07,
 +                0.1,
 diff --git a/steel-core/src/worldgen/template/loading.rs b/steel-core/src/worldgen/template/loading.rs
-index 898104ffecdbbb3e80ca5680fbc8770342a51832..ab9441d2590bf1d82516e4fd21764b6c6870d31a 100644
+index 898104ffecdbbb3e80ca5680fbc8770342a51832..a28c5f35f150d7e9495bc683d89d5bb8ff1e1fc2 100644
 --- a/steel-core/src/worldgen/template/loading.rs
 +++ b/steel-core/src/worldgen/template/loading.rs
-@@ -29 +29,34 @@ impl StructureTemplate {
+@@ -29 +29,42 @@ impl StructureTemplate {
 -        let template = Arc::new(Self::load_gzip_nbt(registry, bytes, &key.to_string())?);
 +        let mut template = Self::load_gzip_nbt(registry, bytes, &key.to_string())?;
 +        if key.namespace == "minecraft" {
++            if key.path.starts_with("village/")
++                || key.path.starts_with("pillager_outpost/")
++                || key.path.starts_with("abandoned_camp/")
++            {
++                for entity in &mut template.entities {
++                    entity.nbt.insert("Surface", 1_i8);
++                }
++            }
 +            if key.path == "igloo/top" {
 +                template.replace_palette_blocks(
 +                    registry,
@@ -414,7 +458,7 @@ index 898104ffecdbbb3e80ca5680fbc8770342a51832..ab9441d2590bf1d82516e4fd21764b6c
 +            }
 +        }
 +        let template = Arc::new(template);
-@@ -33,0 +67,17 @@ impl StructureTemplate {
+@@ -33,0 +75,17 @@ impl StructureTemplate {
 +    fn replace_palette_blocks(
 +        &mut self,
 +        registry: &Registry,

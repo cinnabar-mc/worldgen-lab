@@ -177,6 +177,9 @@ func (r *wireReader) readActors(pos world.ChunkPos, column *chunk.Column) error 
 			"Yaw":        yaw,
 			"Persistent": byte(1),
 		}
+		if surface, ok := java["Surface"].(byte); ok {
+			bedrock["Surface"] = surface
+		}
 		if age, _ := java["Age"].(int32); age < 0 {
 			bedrock["Age"], bedrock["IsBaby"] = age, byte(1)
 		}

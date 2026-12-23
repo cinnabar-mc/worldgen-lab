@@ -492,10 +492,11 @@ index f749ac7c5a27592ff6adba39a46d00c374195eb8..bf8f3bee9d5f70d39d5237c75c07a631
 @@ -340,0 +341 @@ impl StructureTemplate {
 +            && Self::block_for_state(registry, current.state) != &vanilla_blocks::CHEST
 diff --git a/steel-worldgen/src/structure/generator.rs b/steel-worldgen/src/structure/generator.rs
-index 871b2cb1efb5900272f6416f699417f780577a3e..d1b336ad1c7dc2ebf3090766ccfefbf59aaa65dd 100644
+index 871b2cb1efb5900272f6416f699417f780577a3e..d3694e443f4b1214c1e78899c08679a9e79167f3 100644
 --- a/steel-worldgen/src/structure/generator.rs
 +++ b/steel-worldgen/src/structure/generator.rs
-@@ -275,0 +276,58 @@ impl StructureLocatePlan {
+@@ -275,0 +276,59 @@ impl StructureLocatePlan {
++    /// Visits candidate starts and the inclusive chunks that can discover them in a one-cell search.
 +    pub fn visit_random_spread_region<'a>(
 +        &'a self,
 +        min: ChunkPos,

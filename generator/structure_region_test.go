@@ -10,7 +10,7 @@ import (
 	"github.com/df-mc/dragonfly/server/world"
 )
 
-var spawningStructureNames = []string{"fortress", "monument", "swamp_hut", "pillager_outpost"}
+var spawningStructureNames = []string{"fortress", "monument", "swamp_hut", "pillager_outpost", "ancient_city"}
 
 const largeNegativeStructureSeed = -7046029254386353131
 
@@ -48,6 +48,18 @@ func TestStructurePiecesRegionParity(t *testing.T) {
 					{{x - 1, z + 1}, {x + 1, z + 16}},
 				}
 				regions := append([][2]world.ChunkPos{{{-16, -16}, {15, 15}}}, cropped...)
+				if dim == world.Overworld {
+					city, found, err := g.LocateStructure("ancient_city", 816, -752, 48, nil)
+					if err != nil || !found {
+						t.Fatalf("locate ancient city: %v, %v", found, err)
+					}
+					cx, cz := int32(city[0]>>4), int32(city[2]>>4)
+					pieces, err := g.StructurePieces("ancient_city", world.ChunkPos{cx, cz})
+					if err != nil || len(pieces) == 0 {
+						t.Fatalf("ancient city at %v has %d pieces, error %v", city, len(pieces), err)
+					}
+					regions = append(regions, [2]world.ChunkPos{{cx - 16, cz - 16}, {cx + 15, cz + 15}})
+				}
 				if dim == world.Overworld && seed == 42 {
 					regions = append(regions,
 						[2]world.ChunkPos{{-32, 16}, {-1, 47}},

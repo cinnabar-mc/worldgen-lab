@@ -18,25 +18,37 @@ func BenchmarkStructurePiecesRegion(b *testing.B) {
 		hasPieces bool
 	}{
 		{"overworld", world.Overworld, world.ChunkPos{88, -128}, true},
+		{"ancient_city", world.Overworld, world.ChunkPos{32, -64}, true},
 		{"nether", world.Nether, world.ChunkPos{-16, -16}, true},
 		{"empty_overworld", world.Overworld, world.ChunkPos{-16, -16}, false},
 		{"empty_end", world.End, world.ChunkPos{-16, -16}, false},
 	} {
 		max := world.ChunkPos{tc.min[0] + 31, tc.min[1] + 31}
-		for _, mode := range []string{"region", "old"} {
+		modes := []string{"region", "old"}
+		if tc.name == "ancient_city" {
+			modes = append(modes, "without_city", "city_only")
+		}
+		for _, mode := range modes {
 			b.Run(tc.name+"/"+mode, func(b *testing.B) {
 				g := structureBenchmarkGenerator(b, tc.dim)
-				if starts, err := g.StructurePiecesRegion(spawningStructureNames, tc.min, max); err != nil || (len(starts) != 0) != tc.hasPieces {
+				names := spawningStructureNames
+				switch mode {
+				case "without_city":
+					names = names[:len(names)-1]
+				case "city_only":
+					names = names[len(names)-1:]
+				}
+				starts, err := g.StructurePiecesRegion(names, tc.min, max)
+				if err != nil || mode != "without_city" && (len(starts) != 0) != tc.hasPieces {
 					b.Fatalf("fixture: got %d starts, error %v", len(starts), err)
+				}
+				if mode == "city_only" {
+					b.Logf("%d ancient city starts, %d pieces", len(starts), len(starts[0].Pieces))
 				}
 				b.ReportAllocs()
 				b.ResetTimer()
 				for b.Loop() {
 					switch mode {
-					case "region":
-						if _, err := g.StructurePiecesRegion(spawningStructureNames, tc.min, max); err != nil {
-							b.Fatal(err)
-						}
 					case "old":
 						for x := tc.min[0]; x <= max[0]; x++ {
 							for z := tc.min[1]; z <= max[1]; z++ {
@@ -44,6 +56,10 @@ func BenchmarkStructurePiecesRegion(b *testing.B) {
 									b.Fatal(err)
 								}
 							}
+						}
+					default:
+						if _, err := g.StructurePiecesRegion(names, tc.min, max); err != nil {
+							b.Fatal(err)
 						}
 					}
 				}

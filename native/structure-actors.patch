@@ -198,7 +198,7 @@ index 240f5dd0f041a5398ab1cf6ba260699188f51f95..8fe6eba6c323c8f5b0001775bc83b331
 +    }
 +    placer.record_structure_actor(entity_type, entity_pos, &nbt);
 diff --git a/steel-core/src/worldgen/structure/piece_placer/template_piece.rs b/steel-core/src/worldgen/structure/piece_placer/template_piece.rs
-index 4b5542bec6f48ecc996697a44336c21579f8e4f2..b73d6f7fe6c7e019beff9e97591dd5ee06faa2be 100644
+index 4b5542bec6f48ecc996697a44336c21579f8e4f2..27bb23fd3dfbaf50b44d43352754c4b71451224e 100644
 --- a/steel-core/src/worldgen/structure/piece_placer/template_piece.rs
 +++ b/steel-core/src/worldgen/structure/piece_placer/template_piece.rs
 @@ -395,0 +396,6 @@ impl StructurePiecePlacer {
@@ -238,11 +238,54 @@ index 4b5542bec6f48ecc996697a44336c21579f8e4f2..b73d6f7fe6c7e019beff9e97591dd5ee
 +            0.0,
 +            &NbtCompound::new(),
 +        );
+@@ -729,13 +762 @@ impl StructurePiecePlacer {
+-        if positional_random.next_f32() >= 0.5 {
+-            return;
+-        }
+-
+-        let pos = BlockPos::new(
+-            fossil_box.min_x() + positional_random.next_i32_bounded(fossil_box.width()),
+-            fossil_box.min_y(),
+-            fossil_box.min_z() + positional_random.next_i32_bounded(fossil_box.depth()),
+-        );
+-        if !placement_clip.contains_blockpos(pos) {
+-            return;
+-        }
+-        if !region.block_state(pos).is_air() {
++        if positional_random.next_f32() > 0.5 {
+@@ -746,2 +767,18 @@ impl StructurePiecePlacer {
+-        let state = Self::dried_ghast_state(registry, rotation);
+-        let _ = region.set_block_state(pos, state, Self::TEMPLATE_UPDATE_FLAGS);
++        let x = fossil_box.min_x() + positional_random.next_i32_bounded(fossil_box.width());
++        let z = fossil_box.min_z() + positional_random.next_i32_bounded(fossil_box.depth());
++        for y in fossil_box.min_y()..=fossil_box.max_y() {
++            let pos = BlockPos::new(x, y, z);
++            let current = region.block_state(pos);
++            if current.get_block() == &vanilla_blocks::BONE_BLOCK
++                || !placement_clip.contains_blockpos(pos)
++            {
++                return;
++            }
++            if current.is_air() {
++                if region.block_state(pos.below()).get_block() == &vanilla_blocks::SOUL_SOIL {
++                    let state = Self::dried_ghast_state(registry, rotation);
++                    let _ = region.set_block_state(pos, state, Self::TEMPLATE_UPDATE_FLAGS);
++                }
++                return;
++            }
++        }
+diff --git a/steel-core/src/worldgen/structure/piece_placer/template_processors.rs b/steel-core/src/worldgen/structure/piece_placer/template_processors.rs
+index 6500699c56800f9225a2ce403c99453920ad0ed0..077732d8fc592731dd165d917d9fdc8f85ee7dfa 100644
+--- a/steel-core/src/worldgen/structure/piece_placer/template_processors.rs
++++ b/steel-core/src/worldgen/structure/piece_placer/template_processors.rs
+@@ -94 +94 @@ impl StructurePiecePlacer {
+-                0.07,
++                0.1,
 diff --git a/steel-core/src/worldgen/template/loading.rs b/steel-core/src/worldgen/template/loading.rs
-index 898104ffecdbbb3e80ca5680fbc8770342a51832..434b78aa59bda8186b18918c53aa38d13603d6a7 100644
+index 898104ffecdbbb3e80ca5680fbc8770342a51832..ab9441d2590bf1d82516e4fd21764b6c6870d31a 100644
 --- a/steel-core/src/worldgen/template/loading.rs
 +++ b/steel-core/src/worldgen/template/loading.rs
-@@ -29 +29,29 @@ impl StructureTemplate {
+@@ -29 +29,34 @@ impl StructureTemplate {
 -        let template = Arc::new(Self::load_gzip_nbt(registry, bytes, &key.to_string())?);
 +        let mut template = Self::load_gzip_nbt(registry, bytes, &key.to_string())?;
 +        if key.namespace == "minecraft" {
@@ -270,10 +313,15 @@ index 898104ffecdbbb3e80ca5680fbc8770342a51832..434b78aa59bda8186b18918c53aa38d1
 +                        ),
 +                    ],
 +                );
++            } else if key.path == "village/plains/houses/plains_fisher_cottage_1" {
++                template.replace_palette_blocks(
++                    registry,
++                    &[(&vanilla_blocks::CHEST, &vanilla_blocks::AIR)],
++                );
 +            }
 +        }
 +        let template = Arc::new(template);
-@@ -33,0 +62,17 @@ impl StructureTemplate {
+@@ -33,0 +67,17 @@ impl StructureTemplate {
 +    fn replace_palette_blocks(
 +        &mut self,
 +        registry: &Registry,
@@ -298,9 +346,11 @@ index 9c1f18808b917aab26e554bd5eb75e7fbeeafbd1..bdff335f254ffbe5c27746253b800378
 @@ -345,0 +346 @@ impl StructureTemplate {
 +            region.record_structure_actor(entity.entity_type, pos, rotation.0, &nbt);
 diff --git a/steel-core/src/worldgen/template/processors.rs b/steel-core/src/worldgen/template/processors.rs
-index f749ac7c5a27592ff6adba39a46d00c374195eb8..011bdfca1d1a0db8505df4471d67404ffad1c681 100644
+index f749ac7c5a27592ff6adba39a46d00c374195eb8..bf8f3bee9d5f70d39d5237c75c07a631dcf044e0 100644
 --- a/steel-core/src/worldgen/template/processors.rs
 +++ b/steel-core/src/worldgen/template/processors.rs
 @@ -301 +301 @@ impl StructureTemplate {
 -        (random.next_f32() < 0.15).then(|| {
 +        (f64::from(random.next_f32()) < 0.2).then(|| {
+@@ -340,0 +341 @@ impl StructureTemplate {
++            && Self::block_for_state(registry, current.state) != &vanilla_blocks::CHEST

@@ -1,76 +1,197 @@
-use crate::host::dimension_of;
-use steel_core::chunk::Chunk;
-use steel_core::chunk::section::{ChunkSection, Sections};
+use crate::host::{RUNTIME, when_cancelled};
+use rayon::prelude::*;
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::VecDeque;
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 use steel_core::worldgen::{ChunkGenerator, ChunkGeneratorType};
 use steel_utils::{BlockPos, ChunkPos, Identifier};
-use steel_worldgen::structure::{StructureStart, squared_distance};
+use steel_worldgen::structure::squared_distance;
+use tokio::sync::{Semaphore, watch};
 
-/// The farthest a piece of a structure lies from the chunk that it starts in.
 const REACH: u32 = 10;
+const CACHE_ENTRIES: usize = 4096;
+const LOCATE_TIMEOUT: Duration = Duration::from_secs(4);
+const LOCATE_EXPIRED: &str = "Steel structure search timed out or was cancelled";
 
-fn start(
-    generator: &ChunkGeneratorType,
-    structure: &Identifier,
-    at: ChunkPos,
-) -> Option<StructureStart> {
-    let (dimension, _) = dimension_of(generator);
-    let sections = (0..dimension.height / 16)
-        .map(|_| ChunkSection::new_empty())
-        .collect();
-    let chunk = Chunk::new(
-        Sections::from_owned(sections),
-        at,
-        dimension.min_y,
-        dimension.height,
-        std::sync::Weak::new(),
-    );
-    generator.create_structures(&chunk);
-    chunk.structure_starts_mut().remove(structure)
+static SEARCH_POOL: LazyLock<rayon::ThreadPool> = LazyLock::new(|| {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(std::thread::available_parallelism().map_or(1, |n| n.get().min(4)))
+        .thread_name(|index| format!("steel-locate-{index}"))
+        .stack_size(16 * 1024 * 1024)
+        .build()
+        .expect("structure search pool")
+});
+static SEARCHES: Semaphore = Semaphore::const_new(1);
+
+type CacheKey = (Identifier, ChunkPos);
+type Corners = Arc<[[i32; 6]]>;
+
+#[derive(Default)]
+pub(crate) struct Starts(Mutex<StartCache>);
+
+#[derive(Default)]
+struct StartCache {
+    entries: FxHashMap<CacheKey, CachedStart>,
+    order: VecDeque<CacheKey>,
 }
 
-/// Returns the locate position of the structure that starts nearest to a block,
-/// searching the placement grid shell by shell up to `radius` steps out, as
-/// vanilla's `/locate` does. Positions in `skip` are passed over. The result is
-/// empty if no structure was found.
+#[derive(Clone)]
+enum CachedStart {
+    Absent,
+    Present,
+    WithPieces(Corners),
+}
+
+impl Starts {
+    fn get(&self, key: &CacheKey) -> Option<CachedStart> {
+        self.0
+            .lock()
+            .expect("structure start cache")
+            .entries
+            .get(key)
+            .cloned()
+    }
+
+    fn store(&self, key: CacheKey, start: CachedStart) {
+        let mut cache = self.0.lock().expect("structure start cache");
+        if let Some(previous) = cache.entries.get_mut(&key) {
+            if matches!(start, CachedStart::WithPieces(_)) {
+                *previous = start;
+            }
+            return;
+        }
+        cache.entries.insert(key.clone(), start);
+        cache.order.push_back(key);
+        if cache.order.len() > CACHE_ENTRIES {
+            let oldest = cache.order.pop_front().expect("oldest structure start");
+            cache.entries.remove(&oldest);
+        }
+    }
+
+    fn has(&self, generator: &ChunkGeneratorType, structure: &Identifier, pos: ChunkPos) -> bool {
+        let key = (structure.clone(), pos);
+        if let Some(found) = self.get(&key) {
+            return !matches!(found, CachedStart::Absent);
+        }
+        let found = generator.has_structure_start(pos, structure);
+        self.store(
+            key,
+            if found {
+                CachedStart::Present
+            } else {
+                CachedStart::Absent
+            },
+        );
+        found
+    }
+
+    fn at(
+        &self,
+        generator: &ChunkGeneratorType,
+        structure: &Identifier,
+        pos: ChunkPos,
+    ) -> Option<Corners> {
+        let key = (structure.clone(), pos);
+        match self.get(&key) {
+            Some(CachedStart::Absent) => return None,
+            Some(CachedStart::WithPieces(pieces)) => return Some(pieces),
+            _ => {}
+        }
+        let found: Option<Corners> = generator.structure_start(pos, structure).map(|start| {
+            start
+                .pieces
+                .iter()
+                .map(|piece| {
+                    let bounds = &piece.bounding_box;
+                    [
+                        bounds.min_x(),
+                        bounds.min_y(),
+                        bounds.min_z(),
+                        bounds.max_x(),
+                        bounds.max_y(),
+                        bounds.max_z(),
+                    ]
+                })
+                .collect()
+        });
+        let cached = match &found {
+            Some(pieces) if pieces.len() <= 1024 => CachedStart::WithPieces(pieces.clone()),
+            Some(_) => CachedStart::Present,
+            None => CachedStart::Absent,
+        };
+        self.store(key, cached);
+        found
+    }
+}
+
 pub(crate) fn locate(
+    starts: &Starts,
     generator: &ChunkGeneratorType,
     name: &str,
-    x: i32,
-    z: i32,
+    origin: BlockPos,
     radius: i32,
     skip: &[BlockPos],
-) -> Vec<u8> {
+    cancel: Option<&watch::Sender<bool>>,
+) -> Result<Vec<u8>, &'static str> {
     let structure = Identifier::vanilla(name.to_owned());
     let Some(plan) = generator
         .structure_generator()
         .and_then(|g| g.locate_plan_for_structures(std::slice::from_ref(&structure)))
     else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
-    let origin = BlockPos::new(x, 0, z);
-    for shell in 0..=radius {
-        let nearest = plan
-            .random_spread_candidates_at_radius(origin, shell)
-            .into_iter()
-            .filter(|candidate| !skip.contains(&candidate.locate_pos))
-            .filter(|candidate| start(generator, &structure, candidate.chunk_pos).is_some())
-            .min_by_key(|candidate| {
+    let deadline = Instant::now() + LOCATE_TIMEOUT;
+    let _permit = RUNTIME.block_on(async {
+        tokio::select! {
+            biased;
+            () = when_cancelled(cancel) => Err(LOCATE_EXPIRED),
+            res = tokio::time::timeout(LOCATE_TIMEOUT, SEARCHES.acquire()) => {
+                res.map_err(|_| LOCATE_EXPIRED)?.map_err(|_| LOCATE_EXPIRED)
+            }
+        }
+    })?;
+    let cancelled = || Instant::now() >= deadline || cancel.is_some_and(|c| *c.borrow());
+    let skip: FxHashSet<_> = skip.iter().copied().collect();
+    let present = |candidate: &steel_worldgen::structure::StructureLocateCandidate| {
+        !cancelled() && starts.has(generator, &structure, candidate.chunk_pos)
+    };
+    SEARCH_POOL.install(|| {
+        for shell in 0..=radius {
+            if cancelled() {
+                return Err(LOCATE_EXPIRED);
+            }
+            let mut candidates = plan.random_spread_candidates_at_radius(origin, shell);
+            candidates.retain(|candidate| !skip.contains(&candidate.locate_pos));
+            candidates.sort_by_key(|candidate| {
                 let pos = candidate.locate_pos;
                 squared_distance(BlockPos::new(pos.0.x, 0, pos.0.z), origin)
             });
-        if let Some(found) = nearest {
-            let pos = found.locate_pos;
-            return [pos.0.x, pos.0.y, pos.0.z]
-                .into_iter()
-                .flat_map(i32::to_le_bytes)
-                .collect();
+            let result = candidates
+                .par_iter()
+                .find_first(|candidate| present(candidate));
+            if cancelled() {
+                return Err(LOCATE_EXPIRED);
+            }
+            if let Some(found) = result {
+                let pos = found.locate_pos;
+                return Ok([pos.0.x, pos.0.y, pos.0.z]
+                    .into_iter()
+                    .flat_map(i32::to_le_bytes)
+                    .collect());
+            }
         }
-    }
-    Vec::new()
+        Ok(Vec::new())
+    })
 }
 
-/// Returns the corners of every piece of a structure that reaches into a chunk.
-pub(crate) fn pieces(generator: &ChunkGeneratorType, name: &str, cx: i32, cz: i32) -> Vec<u8> {
+pub(crate) fn pieces(
+    starts: &Starts,
+    generator: &ChunkGeneratorType,
+    name: &str,
+    cx: i32,
+    cz: i32,
+) -> Vec<u8> {
     let structure = Identifier::vanilla(name.to_owned());
     let Some(plan) = generator
         .structure_generator()
@@ -86,29 +207,14 @@ pub(crate) fn pieces(generator: &ChunkGeneratorType, name: &str, cx: i32, cz: i3
             if at.0.x.abs_diff(cx) > REACH || at.0.y.abs_diff(cz) > REACH {
                 continue;
             }
-            let Some(start) = start(generator, &structure, at) else {
+            let Some(pieces) = starts.at(generator, &structure, at) else {
                 continue;
             };
-            for bounds in start.pieces.iter().map(|piece| &piece.bounding_box) {
-                if bounds.min_x() > x + 15
-                    || bounds.max_x() < x
-                    || bounds.min_z() > z + 15
-                    || bounds.max_z() < z
-                {
-                    continue;
+            for bounds in pieces.iter() {
+                let [min_x, _, min_z, max_x, _, max_z] = *bounds;
+                if min_x <= x + 15 && max_x >= x && min_z <= z + 15 && max_z >= z {
+                    corners.extend(bounds.iter().flat_map(|value| value.to_le_bytes()));
                 }
-                corners.extend(
-                    [
-                        bounds.min_x(),
-                        bounds.min_y(),
-                        bounds.min_z(),
-                        bounds.max_x(),
-                        bounds.max_y(),
-                        bounds.max_z(),
-                    ]
-                    .into_iter()
-                    .flat_map(i32::to_le_bytes),
-                );
             }
         }
     }

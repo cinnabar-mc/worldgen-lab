@@ -9,6 +9,7 @@ use host::{Context, Dimension};
 use rustc_hash::FxHashMap as HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
+use tokio::sync::watch;
 
 static CONTEXTS: LazyLock<Mutex<HashMap<(Dimension, i64), Weak<Context>>>> =
     LazyLock::new(Mutex::default);
@@ -36,8 +37,13 @@ impl Buffer {
 
 /// Contains a panic inside Rust and returns its text as an error buffer.
 fn guarded(f: impl FnOnce() -> Vec<u8>) -> Buffer {
+    guarded_result(|| Ok(f()))
+}
+
+fn guarded_result(f: impl FnOnce() -> Result<Vec<u8>, &'static str>) -> Buffer {
     match catch_unwind(AssertUnwindSafe(f)) {
-        Ok(bytes) => Buffer::new(bytes, false),
+        Ok(Ok(bytes)) => Buffer::new(bytes, false),
+        Ok(Err(error)) => Buffer::new(error.as_bytes().to_vec(), true),
         Err(error) => Buffer::new(host::panic_message(error).into_bytes(), true),
     }
 }
@@ -114,6 +120,25 @@ pub unsafe extern "C" fn steel_generate_chunk(
     guarded(|| unsafe { (&*handle).generate(cx, cz) })
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn steel_cancel_new() -> *mut watch::Sender<bool> {
+    Box::into_raw(Box::new(watch::channel(false).0))
+}
+
+/// # Safety
+/// The token must remain valid through this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn steel_cancel_request(token: *const watch::Sender<bool>) {
+    unsafe { (&*token).send_replace(true) };
+}
+
+/// # Safety
+/// The token must have no concurrent users and must only be freed once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn steel_cancel_free(token: *mut watch::Sender<bool>) {
+    unsafe { drop(Box::from_raw(token)) };
+}
+
 /// # Safety
 /// The context must stay alive until the stronghold lookup returns.
 #[unsafe(no_mangle)]
@@ -151,8 +176,9 @@ pub unsafe extern "C" fn steel_locate_structure(
     radius: i32,
     skip: *const u8,
     skip_len: usize,
+    cancel: *const watch::Sender<bool>,
 ) -> Buffer {
-    guarded(|| unsafe {
+    guarded_result(|| unsafe {
         let name = std::str::from_utf8(std::slice::from_raw_parts(name, len))
             .expect("structure name is not UTF-8");
         let skip = if skip_len == 0 {
@@ -166,7 +192,8 @@ pub unsafe extern "C" fn steel_locate_structure(
                 })
                 .collect()
         };
-        (&*handle).locate_structure(name, x, z, radius, &skip)
+        (&*handle)
+            .locate_structure(name, x, z, radius, &skip, cancel.as_ref())
     })
 }
 

@@ -102,6 +102,112 @@ index 2217e7cde4d098c9623b05855b7f0129d52cd6cd..4636958560336f2d3bc6b8e74c5f8948
 -            || region.block_light_at(pos) >= 10
 -        {
 +        if !Self::cold_enough_for_snow(region, biome, pos) {
+diff --git a/steel-core/src/worldgen/generator/mod.rs b/steel-core/src/worldgen/generator/mod.rs
+index 38d0528fb0f7709aa1e310ce331fa6c7e82435b8..6e024820b36f2f15eb4255e8efdd1b5e61801458 100644
+--- a/steel-core/src/worldgen/generator/mod.rs
++++ b/steel-core/src/worldgen/generator/mod.rs
+@@ -27 +27 @@ use steel_utils::random::{
+-use steel_utils::{BlockPos, ChunkPos};
++use steel_utils::{BlockPos, ChunkPos, Identifier};
+@@ -33,0 +34 @@ use steel_worldgen::noise::Beardifier;
++use steel_worldgen::structure::StructureStart;
+@@ -65,0 +67,10 @@ pub trait ChunkGenerator: Send + Sync {
++    /// Finds a structure start for a position without loading terrain.
++    fn structure_start(&self, _pos: ChunkPos, _target: &Identifier) -> Option<StructureStart> {
++        None
++    }
++
++    /// Tests for a structure start without loading terrain.
++    fn has_structure_start(&self, pos: ChunkPos, target: &Identifier) -> bool {
++        self.structure_start(pos, target).is_some()
++    }
++
+diff --git a/steel-core/src/worldgen/generator/vanilla.rs b/steel-core/src/worldgen/generator/vanilla.rs
+index ebacdaa90e06b838a9dcf04ae1a75af6a2066497..887a86718be61bb6aebb47369d25d1d8c0085d3a 100644
+--- a/steel-core/src/worldgen/generator/vanilla.rs
++++ b/steel-core/src/worldgen/generator/vanilla.rs
+@@ -47 +47 @@ use steel_worldgen::noise::{CornerColumnStore, PreliminarySurfaceStore};
+-use steel_worldgen::structure::GenerationContext;
++use steel_worldgen::structure::{GenerationContext, StructureGenerationContext, StructureStart};
+@@ -334,25 +334,6 @@ impl<N: VanillaPostNoiseStateType> VanillaGenerator<N> {
+-impl<N: VanillaPostNoiseStateType + NoiseSpawnTarget> ChunkGenerator for VanillaGenerator<N> {
+-    fn min_y(&self) -> i32 {
+-        N::Settings::MIN_Y
+-    }
+-
+-    fn gen_depth(&self) -> i32 {
+-        N::Settings::HEIGHT
+-    }
+-
+-    fn noise_biome(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> BiomeRef {
+-        self.biome_source
+-            .chunk_sampler()
+-            .sample(quart_x, quart_y, quart_z)
+-    }
+-
+-    fn initial_spawn_search_origin(&self) -> BlockPos {
+-        N::initial_spawn_search_origin(&self.biome_source, self.seed as u64)
+-    }
+-
+-    fn structure_generator(&self) -> Option<&StructureGenerator> {
+-        Some(&self.structure_generator)
+-    }
+-
+-    fn create_structures(&self, chunk: &Chunk) {
+-        let pos = chunk.pos();
++impl<N: VanillaPostNoiseStateType + NoiseSpawnTarget> VanillaGenerator<N> {
++    fn with_structure_context<T>(
++        &self,
++        pos: ChunkPos,
++        run: impl FnOnce(&mut dyn StructureGenerationContext) -> T,
++    ) -> T {
+@@ -399 +380,45 @@ impl<N: VanillaPostNoiseStateType + NoiseSpawnTarget> ChunkGenerator for Vanilla
+-        create_structures(&self.structure_generator, chunk, &mut ctx);
++        run(&mut ctx)
++    }
++}
++
++impl<N: VanillaPostNoiseStateType + NoiseSpawnTarget> ChunkGenerator for VanillaGenerator<N> {
++    fn min_y(&self) -> i32 {
++        N::Settings::MIN_Y
++    }
++
++    fn gen_depth(&self) -> i32 {
++        N::Settings::HEIGHT
++    }
++
++    fn noise_biome(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> BiomeRef {
++        self.biome_source
++            .chunk_sampler()
++            .sample(quart_x, quart_y, quart_z)
++    }
++
++    fn initial_spawn_search_origin(&self) -> BlockPos {
++        N::initial_spawn_search_origin(&self.biome_source, self.seed as u64)
++    }
++
++    fn structure_generator(&self) -> Option<&StructureGenerator> {
++        Some(&self.structure_generator)
++    }
++
++    fn create_structures(&self, chunk: &Chunk) {
++        self.with_structure_context(chunk.pos(), |ctx| {
++            create_structures(&self.structure_generator, chunk, ctx);
++        });
++    }
++
++    fn structure_start(&self, pos: ChunkPos, target: &Identifier) -> Option<StructureStart> {
++        self.with_structure_context(pos, |ctx| {
++            self.structure_generator
++                .generate_start_for_structure(ctx, target)
++        })
++    }
++
++    fn has_structure_start(&self, pos: ChunkPos, target: &Identifier) -> bool {
++        self.with_structure_context(pos, |ctx| {
++            self.structure_generator
++                .has_start_for_structure(ctx, target)
++        })
 diff --git a/steel-core/src/worldgen/region.rs b/steel-core/src/worldgen/region.rs
 index fabd704757cc2a8e9de296a116cfc9c8b529df19..2346cd0ce9560d737354d1b272d948252f1fb0b8 100644
 --- a/steel-core/src/worldgen/region.rs
@@ -491,3 +597,315 @@ index f749ac7c5a27592ff6adba39a46d00c374195eb8..bf8f3bee9d5f70d39d5237c75c07a631
 +        (f64::from(random.next_f32()) < 0.2).then(|| {
 @@ -340,0 +341 @@ impl StructureTemplate {
 +            && Self::block_for_state(registry, current.state) != &vanilla_blocks::CHEST
+diff --git a/steel-worldgen/src/structure/generator.rs b/steel-worldgen/src/structure/generator.rs
+index 871b2cb1efb5900272f6416f699417f780577a3e..018db567d7f7b888ff029c16b9323475160e3120 100644
+--- a/steel-worldgen/src/structure/generator.rs
++++ b/steel-worldgen/src/structure/generator.rs
+@@ -155,0 +156,6 @@ pub struct StructureGenerator {
++enum StartSet<'a> {
++    Missing,
++    Single(&'a StructureSet),
++    Dependent,
++}
++
+@@ -304,0 +311,18 @@ impl StructureLocatePlan {
++            let mut push = |x, z| {
++                let sector_x = chunk_origin_x + *spacing * x;
++                let sector_z = chunk_origin_z + *spacing * z;
++                let chunk_pos = StructurePlacement::get_potential_structure_chunk(
++                    self.seed,
++                    locate_placement.placement.salt,
++                    sector_x,
++                    sector_z,
++                    *spacing,
++                    *separation,
++                    *spread_type,
++                );
++                candidates.push(StructureLocateCandidate::new(
++                    scan_id,
++                    locate_placement.placement.locate_pos(chunk_pos),
++                    chunk_pos,
++                ));
++            };
+@@ -306,5 +330,3 @@ impl StructureLocatePlan {
+-                let x_edge = x == -radius || x == radius;
+-                for z in -radius..=radius {
+-                    let z_edge = z == -radius || z == radius;
+-                    if !x_edge && !z_edge {
+-                        continue;
++                if x == -radius || x == radius {
++                    for z in -radius..=radius {
++                        push(x, z);
+@@ -312,18 +334,3 @@ impl StructureLocatePlan {
+-
+-                    let sector_x = chunk_origin_x + *spacing * x;
+-                    let sector_z = chunk_origin_z + *spacing * z;
+-                    let chunk_pos = StructurePlacement::get_potential_structure_chunk(
+-                        self.seed,
+-                        locate_placement.placement.salt,
+-                        sector_x,
+-                        sector_z,
+-                        *spacing,
+-                        *separation,
+-                        *spread_type,
+-                    );
+-                    let candidate = StructureLocateCandidate::new(
+-                        scan_id,
+-                        locate_placement.placement.locate_pos(chunk_pos),
+-                        chunk_pos,
+-                    );
+-                    candidates.push(candidate);
++                } else {
++                    push(x, -radius);
++                    push(x, radius);
+@@ -835,0 +843,84 @@ impl StructureGenerator {
++    /// Generates one structure start, preserving the weighted selection of its set.
++    pub fn generate_start_for_structure(
++        &self,
++        ctx: &mut dyn StructureGenerationContext,
++        target: &Identifier,
++    ) -> Option<StructureStart> {
++        let set = match self.start_set(ctx, target) {
++            StartSet::Missing => return None,
++            StartSet::Dependent => {
++                return self
++                    .generate_starts_for_chunk(ctx, |_| false)
++                    .into_iter()
++                    .rev()
++                    .find(|start| &start.structure == target);
++            }
++            StartSet::Single(set) => set,
++        };
++        let (structure, stub) = self.select_structure(set, ctx)?;
++        (&structure.key == target).then(|| {
++            StructureStart::new(
++                structure.key.clone(),
++                ChunkPos::new(ctx.chunk_x(), ctx.chunk_z()),
++                stub.pieces,
++                structure.terrain_adjustment,
++            )
++        })
++    }
++
++    /// Tests whether the target is selected at the requested chunk.
++    pub fn has_start_for_structure(
++        &self,
++        ctx: &mut dyn StructureGenerationContext,
++        target: &Identifier,
++    ) -> bool {
++        match self.start_set(ctx, target) {
++            StartSet::Missing => false,
++            StartSet::Dependent => self
++                .generate_starts_for_chunk(ctx, |_| false)
++                .iter()
++                .any(|start| &start.structure == target),
++            StartSet::Single(set) => self
++                .select_entry(set, ctx, Self::probe_entry)
++                .is_some_and(|structure| &structure.key == target),
++        }
++    }
++
++    fn start_set(&self, ctx: &dyn StructureGenerationContext, target: &Identifier) -> StartSet<'_> {
++        let Some((key, set)) = self.structure_sets.iter().find(|(_, set)| {
++            set.structures
++                .iter()
++                .any(|entry| &entry.structure == target)
++        }) else {
++            return StartSet::Missing;
++        };
++        let overlaps = self.structure_sets.iter().any(|(other_key, other)| {
++            other_key != key
++                && other.structures.iter().any(|entry| {
++                    set.structures
++                        .iter()
++                        .any(|selected| selected.structure == entry.structure)
++                })
++        });
++        if overlaps {
++            return StartSet::Dependent;
++        }
++        let x = ctx.chunk_x();
++        let z = ctx.chunk_z();
++        if !self.is_structure_chunk_for_set(key, x, z, &mut Vec::new()) {
++            return StartSet::Missing;
++        }
++
++        // Earlier starts can warm the biome sampler and affect biome ties.
++        let samples_earlier = self
++            .structure_sets
++            .iter()
++            .take_while(|(other, _)| other != key)
++            .any(|(other, _)| self.is_structure_chunk_for_set(other, x, z, &mut Vec::new()));
++        if samples_earlier {
++            StartSet::Dependent
++        } else {
++            StartSet::Single(set)
++        }
++    }
++
+@@ -900,0 +992,13 @@ impl StructureGenerator {
++        self.select_entry(set, ctx, Self::try_generate_entry)
++    }
++
++    fn select_entry<T>(
++        &self,
++        set: &StructureSet,
++        ctx: &mut dyn StructureGenerationContext,
++        check: impl Fn(
++            &Self,
++            &StructureSelectionEntry,
++            &mut dyn StructureGenerationContext,
++        ) -> Option<T>,
++    ) -> Option<T> {
+@@ -902 +1006 @@ impl StructureGenerator {
+-            return self.try_generate_entry(&set.structures[0], ctx);
++            return check(self, &set.structures[0], ctx);
+@@ -923 +1027 @@ impl StructureGenerator {
+-            if let Some(generated) = self.try_generate_entry(candidate, ctx) {
++            if let Some(generated) = check(self, candidate, ctx) {
+@@ -933,0 +1038,14 @@ impl StructureGenerator {
++    fn probe_entry(
++        &self,
++        entry: &StructureSelectionEntry,
++        ctx: &mut dyn StructureGenerationContext,
++    ) -> Option<StructureRef> {
++        let structure = *self.structure_data.get(&entry.structure)?;
++        let implementation = self.structure_impls.get(&structure.structure_type)?;
++        let mut rng = LegacyRandom::from_seed(0);
++        rng.set_large_feature_seed(self.seed, ctx.chunk_x(), ctx.chunk_z());
++        implementation
++            .can_generate(ctx, structure, &mut rng)
++            .then_some(structure)
++    }
++
+diff --git a/steel-worldgen/src/structure/jigsaw.rs b/steel-worldgen/src/structure/jigsaw.rs
+index 8f3a0e104ffd324e173b821fd295c9427bd52626..b2a073800b888d63d282c671e691aed0f0c061cf 100644
+--- a/steel-worldgen/src/structure/jigsaw.rs
++++ b/steel-worldgen/src/structure/jigsaw.rs
+@@ -946,41 +946 @@ impl Structure for JigsawStructure {
+-        let mut alias_position_rng = LegacyRandom::from_seed(0);
+-        alias_position_rng.set_large_feature_seed(ctx.seed(), ctx.chunk_x(), ctx.chunk_z());
+-        let start_y = sample_start_height(config, &mut alias_position_rng);
+-        let mut alias_source = LegacyRandom::from_seed(ctx.seed() as u64);
+-        let mut alias_rng =
+-            alias_source
+-                .next_positional()
+-                .at(ctx.chunk_min_x(), start_y, ctx.chunk_min_z());
+-        let alias_map = resolve_aliases(&config.pool_aliases, &mut alias_rng);
+-
+-        let mut assembly_rng = LegacyRandom::from_seed(0);
+-        assembly_rng.set_large_feature_seed(ctx.seed(), ctx.chunk_x(), ctx.chunk_z());
+-
+-        let started = {
+-            let mut get_height = |x: i32, z: i32| ctx.terrain_surface_height(x, z, false);
+-            start_assembly(
+-                config,
+-                &mut assembly_rng,
+-                ctx.chunk_x(),
+-                ctx.chunk_z(),
+-                ctx.template_pools(),
+-                ctx.templates(),
+-                &alias_map,
+-                &mut get_height,
+-                ctx.min_y(),
+-                ctx.max_y(),
+-            )?
+-        };
+-
+-        if started.pieces.is_empty() {
+-            return None;
+-        }
+-
+-        let biome = ctx.biome_at(
+-            started.biome_check_pos.x,
+-            started.biome_check_pos.y,
+-            started.biome_check_pos.z,
+-        );
+-        if !structure.allowed_biomes.contains(&biome.key) {
+-            return None;
+-        }
++        let (started, mut assembly_rng, alias_map) = start_for_structure(ctx, structure, config)?;
+@@ -1031,0 +992,68 @@ impl Structure for JigsawStructure {
++
++    fn can_generate(
++        &self,
++        ctx: &mut dyn StructureGenerationContext,
++        structure: &StructureData,
++        _rng: &mut LegacyRandom,
++    ) -> bool {
++        structure
++            .config
++            .as_jigsaw()
++            .is_some_and(|config| start_for_structure(ctx, structure, config).is_some())
++    }
++}
++
++type JigsawStart = (
++    StartedAssembly,
++    LegacyRandom,
++    FxHashMap<Identifier, Identifier>,
++);
++
++fn start_for_structure(
++    ctx: &mut dyn StructureGenerationContext,
++    structure: &StructureData,
++    config: &JigsawConfig,
++) -> Option<JigsawStart> {
++    let mut alias_position_rng = LegacyRandom::from_seed(0);
++    alias_position_rng.set_large_feature_seed(ctx.seed(), ctx.chunk_x(), ctx.chunk_z());
++    let start_y = sample_start_height(config, &mut alias_position_rng);
++    let mut alias_source = LegacyRandom::from_seed(ctx.seed() as u64);
++    let mut alias_rng =
++        alias_source
++            .next_positional()
++            .at(ctx.chunk_min_x(), start_y, ctx.chunk_min_z());
++    let alias_map = resolve_aliases(&config.pool_aliases, &mut alias_rng);
++
++    let mut assembly_rng = LegacyRandom::from_seed(0);
++    assembly_rng.set_large_feature_seed(ctx.seed(), ctx.chunk_x(), ctx.chunk_z());
++
++    let started = {
++        let mut get_height = |x: i32, z: i32| ctx.terrain_surface_height(x, z, false);
++        start_assembly(
++            config,
++            &mut assembly_rng,
++            ctx.chunk_x(),
++            ctx.chunk_z(),
++            ctx.template_pools(),
++            ctx.templates(),
++            &alias_map,
++            &mut get_height,
++            ctx.min_y(),
++            ctx.max_y(),
++        )?
++    };
++
++    if started.pieces.is_empty() {
++        return None;
++    }
++
++    let biome = ctx.biome_at(
++        started.biome_check_pos.x,
++        started.biome_check_pos.y,
++        started.biome_check_pos.z,
++    );
++    if !structure.allowed_biomes.contains(&biome.key) {
++        return None;
++    }
++
++    Some((started, assembly_rng, alias_map))
+diff --git a/steel-worldgen/src/structure/mod.rs b/steel-worldgen/src/structure/mod.rs
+index a02920f5b3f806f178690f17026b50ea06d5997e..b0238ff86f70f74db196b4e8f4301af2bd491bf7 100644
+--- a/steel-worldgen/src/structure/mod.rs
++++ b/steel-worldgen/src/structure/mod.rs
+@@ -62,0 +63,10 @@ pub trait Structure: Send + Sync {
++
++    /// Tests the generation point without building children when possible.
++    fn can_generate(
++        &self,
++        ctx: &mut dyn StructureGenerationContext,
++        structure: &StructureData,
++        rng: &mut LegacyRandom,
++    ) -> bool {
++        self.find_generation_point(ctx, structure, rng).is_some()
++    }

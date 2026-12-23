@@ -9,6 +9,7 @@ package generator
 import "C"
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -36,6 +37,24 @@ func openNative(dimension uint8, seed int64, workers, cacheChunks int, determini
 		return nil, errors.New(string(unsafe.Slice((*byte)(unsafe.Pointer(result.data)), int(result.len))))
 	}
 	return &nativeContext{handle: handle}, nil
+}
+
+func nativeCancellation(ctx context.Context) (*C.SteelCancel, func()) {
+	if ctx.Done() == nil {
+		return nil, func() {}
+	}
+	token := C.steel_cancel_new()
+	done := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		C.steel_cancel_request(token)
+		close(done)
+	})
+	return token, func() {
+		if !stop() {
+			<-done
+		}
+		C.steel_cancel_free(token)
+	}
 }
 
 // generate copies an owned Rust result before releasing the native allocation.
@@ -76,6 +95,14 @@ func (g *Generator) Strongholds() ([]cube.Pos, error) {
 // of its placement grid out. Positions in skip are passed over. It returns false
 // if none was found.
 func (g *Generator) LocateStructure(structure string, x, z, radius int, skip []cube.Pos) (cube.Pos, bool, error) {
+	return g.LocateStructureContext(context.Background(), structure, x, z, radius, skip)
+}
+
+// LocateStructureContext searches with cancellation. Call it outside the world tick.
+func (g *Generator) LocateStructureContext(ctx context.Context, structure string, x, z, radius int, skip []cube.Pos) (cube.Pos, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return cube.Pos{}, false, err
+	}
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 	if g.native == nil {
@@ -85,6 +112,10 @@ func (g *Generator) LocateStructure(structure string, x, z, radius int, skip []c
 	if len(name) == 0 {
 		return cube.Pos{}, false, errors.New("empty structure name")
 	}
+	if x < -29_000_000 || x > 29_000_000 || z < -29_000_000 || z > 29_000_000 {
+		return cube.Pos{}, false, errors.New("structure search outside supported world border")
+	}
+	radius = max(0, min(100, radius))
 	skipped := make([]byte, 0, len(skip)*12+1)
 	for _, pos := range skip {
 		for _, v := range pos {
@@ -92,9 +123,14 @@ func (g *Generator) LocateStructure(structure string, x, z, radius int, skip []c
 		}
 	}
 	skipped = append(skipped, 0)
+	token, release := nativeCancellation(ctx)
+	defer release()
 	result := C.steel_locate_structure(g.native.handle, (*C.uint8_t)(unsafe.Pointer(&name[0])), C.size_t(len(name)),
-		C.int32_t(x), C.int32_t(z), C.int32_t(radius), (*C.uint8_t)(unsafe.Pointer(&skipped[0])), C.size_t(len(skip)))
+		C.int32_t(x), C.int32_t(z), C.int32_t(radius), (*C.uint8_t)(unsafe.Pointer(&skipped[0])), C.size_t(len(skip)), token)
 	defer C.steel_buffer_free(result)
+	if err := ctx.Err(); err != nil {
+		return cube.Pos{}, false, err
+	}
 	raw := unsafe.Slice((*byte)(unsafe.Pointer(result.data)), int(result.len))
 	if result.failed != 0 {
 		return cube.Pos{}, false, errors.New(string(raw))

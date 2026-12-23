@@ -55,3 +55,23 @@ func TestGeneratedStructuresExportInhabitantsAndLoot(t *testing.T) {
 		})
 	}
 }
+
+func TestGeneratedOutpostHasGarrison(t *testing.T) {
+	g := dimensionGenerator(t, world.Overworld)
+	pillagers, captains := 0, 0
+	for _, pos := range []world.ChunkPos{{78, 143}, {78, 144}} {
+		column := generatedColumn(g, world.Overworld, pos)
+		for _, e := range column.Entities {
+			if e.Data["identifier"] != "minecraft:pillager" {
+				continue
+			}
+			pillagers++
+			if e.Data["Variant"] == int32(1) {
+				captains++
+			}
+		}
+	}
+	if pillagers != 8 || captains != 1 {
+		t.Errorf("generated %d pillagers and %d captains, want eight pillagers including one captain", pillagers, captains)
+	}
+}

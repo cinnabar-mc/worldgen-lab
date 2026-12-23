@@ -56,6 +56,7 @@ var structureActors = map[string]struct {
 	"minecraft:pig":             {identifier: "minecraft:pig"},
 	"minecraft:piglin":          {"minecraft:piglin", convertPiglin},
 	"minecraft:piglin_brute":    {identifier: "minecraft:piglin_brute"},
+	"minecraft:pillager":        {"minecraft:pillager", convertPillager},
 	"minecraft:sheep":           {"minecraft:sheep", convertSheep},
 	"minecraft:shulker":         {identifier: "minecraft:shulker"},
 	"minecraft:villager":        {"minecraft:villager_v2", convertVillager},
@@ -114,6 +115,14 @@ func convertPiglin(java, bedrock map[string]any) {
 	hand, _ := equipment["mainhand"].(map[string]any)
 	if name, ok := hand["id"].(string); ok {
 		bedrock["Mainhand"] = []any{map[string]any{"Name": name, "Count": byte(1), "Damage": int16(0)}}
+	}
+}
+
+func convertPillager(java, bedrock map[string]any) {
+	bedrock["Mainhand"] = []any{map[string]any{"Name": "minecraft:crossbow", "Count": byte(1), "Damage": int16(0)}}
+	if java["PatrolLeader"] == byte(1) {
+		bedrock["Variant"] = int32(1)
+		bedrock["definitions"] = []string{"+minecraft:pillager", "+minecraft:ranged_attack", "+minecraft:illager_squad_captain"}
 	}
 }
 

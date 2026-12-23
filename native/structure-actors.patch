@@ -176,6 +176,73 @@ index 258a73667fb5cd77539f185736018c855dc54a76..142fd514e55812a52670d75abbcbc47f
 +        entity_pos,
 +        &NbtCompound::new(),
 +    );
+diff --git a/steel-core/src/worldgen/structure/piece_placer/pool_element.rs b/steel-core/src/worldgen/structure/piece_placer/pool_element.rs
+index 9d1d9a532c58c841f298bb8fe49c48906ffbd362..c7407de2b1655d39d32f6a878f0bdbe049ca89e0 100644
+--- a/steel-core/src/worldgen/structure/piece_placer/pool_element.rs
++++ b/steel-core/src/worldgen/structure/piece_placer/pool_element.rs
+@@ -0,0 +1,3 @@
++use glam::DVec3;
++use simdnbt::owned::NbtCompound;
++use steel_registry::blocks::block_state_ext::BlockStateExt as _;
+@@ -4 +7 @@ use steel_registry::template_pool::{PoolElement, ProcessorList, Projection};
+-use steel_registry::{Registry, RegistryExt};
++use steel_registry::{Registry, RegistryExt, vanilla_entities};
+@@ -144 +147 @@ impl StructurePiecePlacer {
+-        template.place_in_world(
++        let placed = template.place_in_world(
+@@ -152 +155,51 @@ impl StructurePiecePlacer {
+-        )
++        );
++        if placed
++            && location.namespace == "minecraft"
++            && location.path == "pillager_outpost/watchtower"
++        {
++            Self::spawn_outpost_garrison(region, position, &settings);
++        }
++        placed
++    }
++
++    fn spawn_outpost_garrison(
++        region: &mut WorldGenRegion<'_>,
++        position: BlockPos,
++        settings: &StructurePlaceSettings<'_>,
++    ) {
++        for (x, y, z, captain) in [
++            (7, 1, 7, false),
++            (4, 6, 4, false),
++            (10, 6, 4, false),
++            (7, 6, 7, false),
++            (10, 6, 10, false),
++            (8, 10, 7, false),
++            (7, 14, 3, false),
++            (7, 14, 11, true),
++        ] {
++            let offset = StructureTemplate::calculate_relative_position(
++                BlockPos::new(x, y, z),
++                settings.mirror,
++                settings.rotation,
++                settings.rotation_pivot,
++            );
++            let pos = position.offset(offset.x(), offset.y(), offset.z());
++            if !settings.bounding_box.contains_blockpos(pos) || !region.block_state(pos).is_air() {
++                continue;
++            }
++
++            let actor_pos = DVec3::new(f64::from(pos.x()), f64::from(pos.y()), f64::from(pos.z()));
++            let mut data = NbtCompound::new();
++            if captain {
++                data.insert("PatrolLeader", 1_i8);
++            }
++            region.record_structure_actor(&vanilla_entities::PILLAGER, actor_pos, 0.0, &data);
++            if let Some(entity) = Self::create_mob(
++                &vanilla_entities::PILLAGER,
++                actor_pos,
++                region.weak_world(),
++                true,
++            ) {
++                let _ = region.add_fresh_entity(entity);
++            }
++        }
 diff --git a/steel-core/src/worldgen/structure/piece_placer/scattered_feature.rs b/steel-core/src/worldgen/structure/piece_placer/scattered_feature.rs
 index f51fdfdc2b6e6784835e71e1adb3c871a83e645a..915fa41039c130a8a8975561709d4def7f3ab88b 100644
 --- a/steel-core/src/worldgen/structure/piece_placer/scattered_feature.rs

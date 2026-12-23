@@ -18,7 +18,7 @@ use steel_core::worldgen::{
 use steel_registry::dimension_type::DimensionTypeRef;
 use steel_registry::vanilla_dimension_types;
 use steel_utils::types::{Difficulty, GameType};
-use steel_utils::{BlockPos, Identifier};
+use steel_utils::{BlockPos, ChunkPos, Identifier};
 use steel_worldgen::biomes::BiomeSourceKind;
 use tokio::{runtime::Runtime, sync::mpsc as queue};
 
@@ -160,6 +160,15 @@ impl Context {
             }
             starts
         })
+    }
+
+    pub(crate) fn structure_pieces_region(
+        &self,
+        names: &[Identifier],
+        min: ChunkPos,
+        max: ChunkPos,
+    ) -> Vec<u8> {
+        crate::structures::region_pieces(&self.generator, names, min, max)
     }
 
     pub(crate) fn structure_pieces(&self, name: &str, cx: i32, cz: i32) -> Vec<u8> {

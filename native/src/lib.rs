@@ -139,6 +139,44 @@ pub unsafe extern "C" fn steel_structure_pieces(
 }
 
 /// # Safety
+/// The context and `len` bytes of `names` must remain alive during the query.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn steel_structure_pieces_region(
+    handle: *const Arc<Context>,
+    names: *const u8,
+    len: usize,
+    min_x: i32,
+    min_z: i32,
+    max_x: i32,
+    max_z: i32,
+) -> Buffer {
+    guarded(|| unsafe {
+        let valid_axis = |min: i32, max: i32| {
+            min >= -1_800_000 && max <= 1_800_000 && min <= max && max - min < 64
+        };
+        assert!(
+            valid_axis(min_x, max_x) && valid_axis(min_z, max_z),
+            "invalid structure region"
+        );
+        assert!((1..=64 * 256).contains(&len), "invalid structure names");
+        let mut input = std::slice::from_raw_parts(names, len);
+        let mut names = Vec::new();
+        while let Some((&size, rest)) = input.split_first() {
+            assert!(size > 0 && names.len() < 64, "invalid structure names");
+            let (name, rest) = rest.split_at(usize::from(size));
+            let name = std::str::from_utf8(name).expect("structure name is not UTF-8");
+            names.push(steel_utils::Identifier::vanilla(name.to_owned()));
+            input = rest;
+        }
+        (&*handle).structure_pieces_region(
+            &names,
+            steel_utils::ChunkPos::new(min_x, min_z),
+            steel_utils::ChunkPos::new(max_x, max_z),
+        )
+    })
+}
+
+/// # Safety
 /// The context must remain alive during the query, `name` must point to `len`
 /// bytes and `skip` to `skip_len` positions of three little endian int32s each.
 #[unsafe(no_mangle)]

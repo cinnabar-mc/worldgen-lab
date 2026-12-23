@@ -12,6 +12,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"unicode/utf8"
 	"unsafe"
 
 	"github.com/df-mc/dragonfly/server/block/cube"
@@ -175,12 +176,112 @@ func (g *Generator) StructurePieces(structure string, pos world.ChunkPos) ([]Pie
 	}
 	pieces := make([]Piece, len(raw)/24)
 	for i := range pieces {
-		for _, corner := range []*cube.Pos{&pieces[i].Min, &pieces[i].Max} {
-			for axis := range corner {
-				corner[axis] = int(int32(binary.LittleEndian.Uint32(raw)))
-				raw = raw[4:]
-			}
-		}
+		pieces[i] = readPiece(raw[i*24:])
 	}
 	return pieces, nil
+}
+
+func readPiece(raw []byte) (piece Piece) {
+	for _, corner := range [2]*cube.Pos{&piece.Min, &piece.Max} {
+		for axis := range corner {
+			corner[axis] = int(int32(binary.LittleEndian.Uint32(raw)))
+			raw = raw[4:]
+		}
+	}
+	return
+}
+
+// StructureStart groups pieces by their placement chunk and index in the requested names.
+// Index each piece only in chunks within MinChunk and MaxChunk (both inclusive).
+type StructureStart struct {
+	NameIndex          int
+	Chunk              world.ChunkPos
+	MinChunk, MaxChunk world.ChunkPos
+	Pieces             []Piece
+}
+
+// StructurePiecesRegion returns the random-spread structure pieces that the individual
+// StructurePieces calls would find in an inclusive rectangle of up to 64 by 64 chunks.
+// It accepts up to 64 names and includes starts outside the rectangle when their pieces
+// reach into it. Result order is unspecified.
+func (g *Generator) StructurePiecesRegion(names []string, min, max world.ChunkPos) ([]StructureStart, error) {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	if g.native == nil {
+		return nil, errors.New("Steel generator is closed")
+	}
+	for axis, lo := range min {
+		hi := max[axis]
+		if lo < -1_800_000 || hi > 1_800_000 || lo > hi || hi-lo >= 64 {
+			return nil, errors.New("invalid structure region")
+		}
+	}
+	if len(names) == 0 {
+		return nil, nil
+	}
+	if len(names) > 64 {
+		return nil, errors.New("too many structure names")
+	}
+	var inline [128]byte
+	packed := inline[:0]
+	for _, name := range names {
+		if len(name) == 0 || len(name) > 255 || !utf8.ValidString(name) {
+			return nil, errors.New("invalid structure name")
+		}
+		packed = append(packed, byte(len(name)))
+		packed = append(packed, name...)
+	}
+	result := C.steel_structure_pieces_region(g.native.handle, (*C.uint8_t)(unsafe.Pointer(&packed[0])), C.size_t(len(packed)),
+		C.int32_t(min[0]), C.int32_t(min[1]), C.int32_t(max[0]), C.int32_t(max[1]))
+	defer C.steel_buffer_free(result)
+	raw := unsafe.Slice((*byte)(unsafe.Pointer(result.data)), int(result.len))
+	if result.failed != 0 {
+		return nil, errors.New(string(raw))
+	}
+	return decodeStructureRegion(raw, len(names))
+}
+
+var errInvalidStructureRegion = errors.New("invalid Steel structure region")
+
+func decodeStructureRegion(raw []byte, names int) ([]StructureStart, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	const header, pieceBytes = 32, 24
+	if len(raw) < 8 {
+		return nil, errInvalidStructureRegion
+	}
+	startCount := int(binary.LittleEndian.Uint32(raw))
+	pieceCount := int(binary.LittleEndian.Uint32(raw[4:]))
+	raw = raw[8:]
+	if startCount <= 0 || startCount > len(raw)/header || pieceCount < startCount ||
+		pieceCount != (len(raw)-startCount*header)/pieceBytes || (len(raw)-startCount*header)%pieceBytes != 0 {
+		return nil, errInvalidStructureRegion
+	}
+	starts := make([]StructureStart, startCount)
+	pieces := make([]Piece, pieceCount)
+	for i := range starts {
+		if len(raw) < header {
+			return nil, errInvalidStructureRegion
+		}
+		name := int(binary.LittleEndian.Uint32(raw))
+		count := int(binary.LittleEndian.Uint32(raw[28:]))
+		if name < 0 || name >= names || count <= 0 || count > len(pieces) || count > (len(raw)-header)/pieceBytes {
+			return nil, errInvalidStructureRegion
+		}
+		readChunk := func(offset int) world.ChunkPos {
+			return world.ChunkPos{int32(binary.LittleEndian.Uint32(raw[offset:])), int32(binary.LittleEndian.Uint32(raw[offset+4:]))}
+		}
+		starts[i] = StructureStart{name, readChunk(4), readChunk(12), readChunk(20), pieces[:count:count]}
+		raw = raw[header:]
+		for j := range count {
+			pieces[j] = readPiece(raw[j*pieceBytes:])
+		}
+		raw = raw[count*pieceBytes:]
+		pieces = pieces[count:]
+	}
+	if len(raw) != 0 || len(pieces) != 0 {
+		return nil, errInvalidStructureRegion
+	}
+	return starts, nil
 }

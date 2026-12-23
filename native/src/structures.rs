@@ -13,6 +13,10 @@ fn start(
     structure: &Identifier,
     at: ChunkPos,
 ) -> Option<StructureStart> {
+    create_starts(generator, at).structure_starts_mut().remove(structure)
+}
+
+fn create_starts(generator: &ChunkGeneratorType, at: ChunkPos) -> Chunk {
     let (dimension, _) = dimension_of(generator);
     let sections = (0..dimension.height / 16)
         .map(|_| ChunkSection::new_empty())
@@ -25,7 +29,7 @@ fn start(
         std::sync::Weak::new(),
     );
     generator.create_structures(&chunk);
-    chunk.structure_starts_mut().remove(structure)
+    chunk
 }
 
 /// Returns the locate position of the structure that starts nearest to a block,
@@ -113,4 +117,90 @@ pub(crate) fn pieces(generator: &ChunkGeneratorType, name: &str, cx: i32, cz: i3
         }
     }
     corners
+}
+
+pub(crate) fn region_pieces(
+    generator: &ChunkGeneratorType,
+    names: &[Identifier],
+    min: ChunkPos,
+    max: ChunkPos,
+) -> Vec<u8> {
+    let Some(plan) = generator
+        .structure_generator()
+        .and_then(|g| g.locate_plan_for_structures(names))
+    else {
+        return Vec::new();
+    };
+    let mut candidates = Vec::new();
+    plan.visit_random_spread_region(min, max, REACH as i32, |at, min, max, structures| {
+        candidates.push((at, min, max, structures));
+    });
+    candidates.sort_unstable_by_key(|(at, ..)| (at.0.x, at.0.y));
+
+    let mut result = vec![0; 8];
+    let mut start_count = 0u32;
+    let mut piece_count = 0u32;
+    for candidates in candidates.chunk_by(|a, b| a.0 == b.0) {
+        let at = candidates[0].0;
+        let chunk = create_starts(generator, at);
+        let starts = chunk.structure_starts();
+        for &(_, min, max, structures) in candidates {
+            for (index, name) in names.iter().enumerate() {
+                if !structures.contains(name) {
+                    continue;
+                }
+                let Some(start) = starts.get(name) else {
+                    continue;
+                };
+                let header = result.len();
+                result.resize(header + 32, 0);
+                let mut count = 0;
+                for bounds in start.pieces.iter().map(|piece| &piece.bounding_box) {
+                    if bounds.max_x() >> 4 < min.0.x
+                        || bounds.min_x() >> 4 > max.0.x
+                        || bounds.max_z() >> 4 < min.0.y
+                        || bounds.min_z() >> 4 > max.0.y
+                    {
+                        continue;
+                    }
+                    for coord in [
+                        bounds.min_x(),
+                        bounds.min_y(),
+                        bounds.min_z(),
+                        bounds.max_x(),
+                        bounds.max_y(),
+                        bounds.max_z(),
+                    ] {
+                        result.extend_from_slice(&coord.to_le_bytes());
+                    }
+                    count += 1;
+                }
+                if count == 0 {
+                    result.truncate(header);
+                    continue;
+                }
+                let fields = [
+                    index as i32,
+                    at.0.x,
+                    at.0.y,
+                    min.0.x,
+                    min.0.y,
+                    max.0.x,
+                    max.0.y,
+                    count,
+                ];
+                for (field, value) in result[header..header + 32].chunks_exact_mut(4).zip(fields) {
+                    field.copy_from_slice(&value.to_le_bytes());
+                }
+                start_count += 1;
+                piece_count += count as u32;
+            }
+        }
+    }
+    if start_count == 0 {
+        return Vec::new();
+    }
+    result[..4].copy_from_slice(&start_count.to_le_bytes());
+    result[4..8].copy_from_slice(&piece_count.to_le_bytes());
+    result
 }

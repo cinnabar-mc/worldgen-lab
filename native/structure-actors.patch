@@ -491,3 +491,66 @@ index f749ac7c5a27592ff6adba39a46d00c374195eb8..bf8f3bee9d5f70d39d5237c75c07a631
 +        (f64::from(random.next_f32()) < 0.2).then(|| {
 @@ -340,0 +341 @@ impl StructureTemplate {
 +            && Self::block_for_state(registry, current.state) != &vanilla_blocks::CHEST
+diff --git a/steel-worldgen/src/structure/generator.rs b/steel-worldgen/src/structure/generator.rs
+index 871b2cb1efb5900272f6416f699417f780577a3e..d1b336ad1c7dc2ebf3090766ccfefbf59aaa65dd 100644
+--- a/steel-worldgen/src/structure/generator.rs
++++ b/steel-worldgen/src/structure/generator.rs
+@@ -275,0 +276,58 @@ impl StructureLocatePlan {
++    pub fn visit_random_spread_region<'a>(
++        &'a self,
++        min: ChunkPos,
++        max: ChunkPos,
++        reach: i32,
++        mut visit: impl FnMut(ChunkPos, ChunkPos, ChunkPos, &'a [Identifier]),
++    ) {
++        for entry in &self.placements {
++            let PlacementKind::RandomSpread {
++                spacing,
++                separation,
++                spread_type,
++            } = entry.placement.kind
++            else {
++                continue;
++            };
++            let halo = reach.min(spacing * 2 - 1);
++            let min_cell_x = (min.0.x - halo).div_euclid(spacing);
++            let max_cell_x = (max.0.x + halo).div_euclid(spacing);
++            let min_cell_z = (min.0.y - halo).div_euclid(spacing);
++            let max_cell_z = (max.0.y + halo).div_euclid(spacing);
++            for x in min_cell_x..=max_cell_x {
++                for z in min_cell_z..=max_cell_z {
++                    let at = StructurePlacement::get_potential_structure_chunk(
++                        self.seed,
++                        entry.placement.salt,
++                        x * spacing,
++                        z * spacing,
++                        spacing,
++                        separation,
++                        spread_type,
++                    );
++                    let min = ChunkPos::new(
++                        min.0.x.max(at.0.x - reach).max((x - 1) * spacing),
++                        min.0.y.max(at.0.y - reach).max((z - 1) * spacing),
++                    );
++                    let max = ChunkPos::new(
++                        max.0.x.min(at.0.x + reach).min((x + 2) * spacing - 1),
++                        max.0.y.min(at.0.y + reach).min((z + 2) * spacing - 1),
++                    );
++                    if min.0.x <= max.0.x
++                        && min.0.y <= max.0.y
++                        && (entry.placement.frequency >= 1.0
++                            || entry.placement.frequency_reduction_method.should_generate(
++                                self.seed,
++                                entry.placement.salt,
++                                at.0.x,
++                                at.0.y,
++                                entry.placement.frequency,
++                            ))
++                    {
++                        visit(at, min, max, &entry.structures);
++                    }
++                }
++            }
++        }
++    }
++

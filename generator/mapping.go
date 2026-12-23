@@ -111,6 +111,12 @@ func (t *translator) state(java string) (string, map[string]any, bool) {
 	}
 	props := make(map[string]any, len(state.States))
 	for key, value := range state.States {
+		if state.Name == "minecraft:hopper" && key == "toggle_bit" {
+			value = float64(0)
+			if strings.Contains(java, "enabled=false") {
+				value = float64(1)
+			}
+		}
 		if number, numeric := value.(float64); numeric {
 			switch prototype[key].(type) {
 			case bool:

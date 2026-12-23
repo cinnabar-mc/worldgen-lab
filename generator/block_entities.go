@@ -13,16 +13,16 @@ import (
 	"github.com/sandertv/gophertunnel/minecraft/nbt"
 )
 
-// lootContainers maps the Java containers that structures fill from a loot
-// table to their Bedrock block entity.
-var lootContainers = map[string]string{
+var templateContainers = map[string]string{
 	"minecraft:barrel":                "Barrel",
 	"minecraft:chest":                 "Chest",
 	"minecraft:decorated_pot":         "DecoratedPot",
 	"minecraft:dispenser":             "Dispenser",
+	"minecraft:furnace":               "Furnace",
 	"minecraft:oxidized_copper_chest": "Chest",
 	"minecraft:suspicious_gravel":     "BrushableBlock",
 	"minecraft:suspicious_sand":       "BrushableBlock",
+	"minecraft:trapped_chest":         "Chest",
 }
 
 // lootTables holds the loot tables that Bedrock gives a different name.
@@ -101,13 +101,15 @@ func (r *wireReader) readBlockEntities(pos world.ChunkPos, column *chunk.Column)
 }
 
 func convertBlockEntity(block string, java map[string]any) (map[string]any, bool) {
-	if id, ok := lootContainers[block]; ok {
+	if id, ok := templateContainers[block]; ok {
 		data := map[string]any{"id": id}
 		if sherds := potSherds(java); sherds != nil {
 			data["sherds"] = sherds
 		}
 		if table, _ := java["LootTable"].(string); table != "" {
 			convertLoot(java, data)
+		} else if items := convertTemplateInventory(java); len(items) != 0 {
+			data["Items"] = items
 		}
 		return data, len(data) > 1
 	}
@@ -121,12 +123,34 @@ func convertBlockEntity(block string, java map[string]any) (map[string]any, bool
 		spawn, _ := java["SpawnData"].(map[string]any)
 		entity, _ := spawn["entity"].(map[string]any)
 		id, _ := entity["id"].(string)
-		return map[string]any{"id": "MobSpawner", "EntityIdentifier": id, "Delay": int16(20)}, id != ""
+		data := map[string]any{"id": "MobSpawner", "EntityIdentifier": id, "Delay": int16(20)}
+		for _, field := range []string{"Delay", "MinSpawnDelay", "MaxSpawnDelay", "SpawnCount", "MaxNearbyEntities", "RequiredPlayerRange", "SpawnRange"} {
+			if value, ok := java[field].(int16); ok {
+				data[field] = value
+			}
+		}
+		return data, id != ""
 	}
 	if block == "minecraft:trial_spawner" {
 		config, _ := java["normal_config"].(string)
 		mob, ok := trialMobs[path.Base(path.Dir(config))]
-		return map[string]any{"id": "TrialSpawner", "EntityIdentifier": mob.identifier, "IsBaby": mob.baby, "normal_config": config}, ok
+		data := map[string]any{"id": "TrialSpawner", "EntityIdentifier": mob.identifier, "IsBaby": mob.baby, "normal_config": config}
+		if ominous, _ := java["ominous_config"].(string); ominous != "" {
+			data["ominous_config"] = ominous
+		}
+		return data, ok
+	}
+	if block == "minecraft:vault" {
+		config, _ := java["config"].(map[string]any)
+		key, _ := config["key_item"].(map[string]any)
+		table, _ := config["loot_table"].(string)
+		if stack := convertTemplateItem(key); stack != nil && table != "" {
+			return map[string]any{"id": "Vault", "config": map[string]any{"key_item": stack, "loot_table": lootTable(table)}}, true
+		}
+	}
+	if block == "minecraft:comparator" {
+		signal, ok := java["OutputSignal"].(int32)
+		return map[string]any{"id": "Comparator", "OutputSignal": signal}, ok
 	}
 	if block == "minecraft:bee_nest" {
 		return convertBees(java)
